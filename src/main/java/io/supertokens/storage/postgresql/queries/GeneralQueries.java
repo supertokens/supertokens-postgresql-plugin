@@ -135,14 +135,15 @@ public class GeneralQueries {
     }
 
     /**
-     * True if the (already existing) saml_relay_state table's state column is NOT NULL, as
-     * migration-scripts/v9.3.0.sql created it. Resolved through {@code ::regclass} like
-     * {@link #isActivityLogPayloadColumnNotJsonb}; only call it when the table is known to exist.
+     * True if the saml_relay_state table exists and its state column is NOT NULL, as
+     * migration-scripts/v9.3.0.sql created it. {@code to_regclass} resolves the configured name the way
+     * the DDL does (schema, prefix, case folding) and gives NULL, so false, when the table does not
+     * exist yet.
      */
     private static boolean isSAMLRelayStateStateColumnNotNull(Start start, Connection con)
             throws SQLException, StorageQueryException {
         String QUERY = "SELECT a.attnotnull FROM pg_attribute a"
-                + " WHERE a.attrelid = ?::regclass AND a.attname = 'state' AND NOT a.attisdropped";
+                + " WHERE a.attrelid = to_regclass(?) AND a.attname = 'state' AND NOT a.attisdropped";
         return execute(con, QUERY,
                 pst -> pst.setString(1, Config.getConfig(start).getSAMLRelayStateTable()),
                 result -> result.next() && result.getBoolean("attnotnull"));
@@ -970,8 +971,7 @@ public class GeneralQueries {
                 // 9.3.0 migration script created it NOT NULL, so on databases set up with that script
                 // such a login failed, and the legacy authorize endpoint answered 500. Drop the
                 // constraint there; once the column is nullable the guard skips this, and its lock.
-                if (doesTableExists(existingTables, samlRelayStateTable)
-                        && isSAMLRelayStateStateColumnNotNull(start, con)) {
+                if (isSAMLRelayStateStateColumnNotNull(start, con)) {
                     ddl.add("ALTER TABLE " + samlRelayStateTable + " ALTER COLUMN state DROP NOT NULL");
                 }
 
