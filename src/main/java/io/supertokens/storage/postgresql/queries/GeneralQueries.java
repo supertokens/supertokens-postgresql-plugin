@@ -134,6 +134,20 @@ public class GeneralQueries {
         return columnType != null && !"jsonb".equalsIgnoreCase(columnType);
     }
 
+    /**
+     * True if the (already existing) saml_relay_state table's state column is NOT NULL, as
+     * migration-scripts/v9.3.0.sql created it. Resolved through {@code ::regclass} like
+     * {@link #isActivityLogPayloadColumnNotJsonb}; only call it when the table is known to exist.
+     */
+    private static boolean isSAMLRelayStateStateColumnNotNull(Start start, Connection con)
+            throws SQLException, StorageQueryException {
+        String QUERY = "SELECT a.attnotnull FROM pg_attribute a"
+                + " WHERE a.attrelid = ?::regclass AND a.attname = 'state' AND NOT a.attisdropped";
+        return execute(con, QUERY,
+                pst -> pst.setString(1, Config.getConfig(start).getSAMLRelayStateTable()),
+                result -> result.next() && result.getBoolean("attnotnull"));
+    }
+
     static String getQueryToCreateUsersTable(Start start) {
         String schema = Config.getConfig(start).getTableSchema();
         String usersTable = Config.getConfig(start).getUsersTable();
@@ -951,6 +965,15 @@ public class GeneralQueries {
                 String samlRelayStateTable = Config.getConfig(start).getSAMLRelayStateTable();
                 ddl.add("ALTER TABLE " + samlRelayStateTable + " ADD COLUMN IF NOT EXISTS in_response_to VARCHAR(256)");
                 ddl.add("ALTER TABLE " + samlRelayStateTable + " ADD COLUMN IF NOT EXISTS acs_url TEXT");
+
+                // saml_relay_state.state is nullable: a login started without a state stores NULL. The
+                // 9.3.0 migration script created it NOT NULL, so on databases set up with that script
+                // such a login failed, and the legacy authorize endpoint answered 500. Drop the
+                // constraint there; once the column is nullable the guard skips this, and its lock.
+                if (doesTableExists(existingTables, samlRelayStateTable)
+                        && isSAMLRelayStateStateColumnNotNull(start, con)) {
+                    ddl.add("ALTER TABLE " + samlRelayStateTable + " ALTER COLUMN state DROP NOT NULL");
+                }
 
                 // Backfill: saml_clients gained a nullable acs_urls allow-list (IdP-initiated Recipient
                 // pinning / SP-initiated acsURL validation). Additive, online-safe; no-op once present.
