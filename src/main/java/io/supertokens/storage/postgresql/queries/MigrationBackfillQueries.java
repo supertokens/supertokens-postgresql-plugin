@@ -335,7 +335,17 @@ public class MigrationBackfillQueries {
     }
 
     /**
-     * Verifies backfill completeness by counting users missing from reservation tables.
+     * Verifies backfill completeness: counts users that have a login method in the old per-recipe tables but no
+     * recipe_user_account_infos row. Those are the users the MIGRATED transition would make unreachable, and exactly
+     * the ones the backfill can still fix, since it copies account info from those same tables.
+     *
+     * <p>Users with no login method are not counted: the backfill has nothing to copy for them and the new read path
+     * already serves them without account info. That covers the anchor of a linked group whose own login method was
+     * deleted (the group keeps its primary user id; the surviving members carry it as primary_user_id) and a dangling
+     * app_id_to_user_id row with nothing else left. Counting them would block MIGRATED for ever.
+     *
+     * <p>The check uses the per-recipe tables rather than all_auth_recipe_users so a user removed from every tenant,
+     * who has no all_auth_recipe_users rows but still has a login method, is still counted.
      */
     public static int verifyBackfillCompleteness(Start start, AppIdentifier appIdentifier)
             throws SQLException, StorageQueryException {
@@ -343,6 +353,11 @@ public class MigrationBackfillQueries {
                 + " WHERE a.app_id = ? AND NOT EXISTS ("
                 + "   SELECT 1 FROM " + getConfig(start).getRecipeUserAccountInfosTable() + " rai"
                 + "   WHERE rai.app_id = a.app_id AND rai.recipe_user_id = a.user_id"
+                + " ) AND ("
+                + hasLoginMethodIn(getConfig(start).getEmailPasswordUsersTable()) + " OR "
+                + hasLoginMethodIn(getConfig(start).getThirdPartyUsersTable()) + " OR "
+                + hasLoginMethodIn(getConfig(start).getPasswordlessUsersTable()) + " OR "
+                + hasLoginMethodIn(getConfig(start).getWebAuthNUsersTable())
                 + " )";
 
         return execute(start, QUERY, pst -> {
@@ -353,6 +368,13 @@ public class MigrationBackfillQueries {
             }
             return 0;
         });
+    }
+
+    /**
+     * The per-recipe tables are the backfill's sources (see getRecipeUsersTable), one row per app and user.
+     */
+    private static String hasLoginMethodIn(String recipeUsersTable) {
+        return "EXISTS (SELECT 1 FROM " + recipeUsersTable + " r WHERE r.app_id = a.app_id AND r.user_id = a.user_id)";
     }
 
     private static class UserToBackfill {
