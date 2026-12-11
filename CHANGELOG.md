@@ -7,11 +7,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- Fixes SAML logins started without a `state` failing on databases set up with `migration-scripts/v9.3.0.sql`:
-  the script created `saml_relay_state.state` as `NOT NULL`, while the plugin creates it nullable, so storing the
-  relay state failed and the legacy authorize endpoint answered 500. The plugin now drops that constraint at startup
-  when it finds it (a no-op otherwise), and the 9.3.0 script and its changelog entry define the column as nullable.
-  No change to the fresh-install schema.
+## [10.3.2]
+
+- Fixes SAML logins without a `state` failing on databases set up with `migration-scripts/v9.3.0.sql`, which
+  created `saml_relay_state.state` as `NOT NULL`. The plugin drops that constraint at startup, and the 9.3.0 script
+  and its migration block now define the column as nullable.
 
 ## [10.3.1]
 
