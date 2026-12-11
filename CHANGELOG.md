@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [10.3.2]
+
+- Fixes SAML logins without a `state` failing on databases set up with `migration-scripts/v9.3.0.sql`, which
+  created `saml_relay_state.state` as `NOT NULL`. The plugin drops that constraint at startup, and the 9.3.0 script
+  and its migration block now define the column as nullable.
+
 ## [10.3.1]
 
 - Implements the plugin-interface 11.3.1 OAuth write twins `createOrUpdateOAuthSession_Transaction` and
@@ -456,7 +462,7 @@ CREATE TABLE IF NOT EXISTS saml_relay_state (
     tenant_id VARCHAR(64) NOT NULL DEFAULT 'public',
     relay_state VARCHAR(256) NOT NULL,
     client_id VARCHAR(256) NOT NULL,
-    state TEXT NOT NULL,
+    state TEXT,
     redirect_uri TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,
