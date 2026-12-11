@@ -686,6 +686,105 @@ public class BackfillTest {
     }
 
     /**
+     * Rows with no login method left are not inconsistent: the backfill has nothing to copy for them, so counting them
+     * would block the MIGRATED transition for ever. Two shapes seen in production:
+     * - the anchor of a linked group whose own login method was deleted: the group keeps the primary user id, and the
+     *   surviving member's account info carries it as primary_user_id;
+     * - a dangling app_id_to_user_id row with nothing else left, already processed by the backfill (time_joined = 1).
+     */
+    @Test
+    public void verifyBackfillCompletenessIgnoresUsersWithoutLoginMethods() throws Exception {
+        TestingProcessManager.TestingProcess process = startProcess();
+        try {
+            Main main = process.getProcess();
+            if (StorageLayer.getStorage(main).getType() != STORAGE_TYPE.SQL) {
+                return;
+            }
+
+            Start storage = (Start) StorageLayer.getStorage(main);
+            MigrationBackfillStorage backfillStorage = (MigrationBackfillStorage) storage;
+            AppIdentifier appIdentifier = new AppIdentifier(null, null);
+            String appIdToUserIdTable = Config.getConfig(storage).getAppIdToUserIdTable();
+            String accountInfosTable = Config.getConfig(storage).getRecipeUserAccountInfosTable();
+
+            // Anchor: primary A with linked B, then A's own login method is deleted.
+            AuthRecipeUserInfo primary = EmailPassword.signUp(main, "anchor@example.com", "password123");
+            AuthRecipeUserInfo linked = EmailPassword.signUp(main, "anchor-child@example.com", "password123");
+            String anchorId = primary.getSupertokensUserId();
+            String childId = linked.getSupertokensUserId();
+            AuthRecipe.createPrimaryUser(main, anchorId);
+            AuthRecipe.linkAccounts(main, childId, anchorId);
+            AuthRecipe.deleteUser(main, anchorId, false);
+
+            assertEquals(1, countRows(storage, appIdToUserIdTable, "user_id = '" + anchorId + "'"));
+            assertEquals(0, countRows(storage, Config.getConfig(storage).getEmailPasswordUsersTable(),
+                    "user_id = '" + anchorId + "'"));
+            assertEquals(0, countRows(storage, accountInfosTable, "recipe_user_id = '" + anchorId + "'"));
+            assertEquals(1, countRows(storage, accountInfosTable,
+                    "recipe_user_id = '" + childId + "' AND primary_user_id = '" + anchorId + "'"));
+
+            // Dangling row: no login method, nothing references it.
+            String danglingId = "20000000-0000-4000-8000-000000000001";
+            storage.startTransaction(con -> {
+                Connection sqlCon = (Connection) con.getConnection();
+                try (Statement stmt = sqlCon.createStatement()) {
+                    stmt.executeUpdate("INSERT INTO " + appIdToUserIdTable
+                            + " (app_id, user_id, recipe_id, primary_or_recipe_user_id,"
+                            + "  time_joined, primary_or_recipe_user_time_joined)"
+                            + " VALUES ('public', '" + danglingId + "', 'emailpassword', '" + danglingId + "', 1, 1)");
+                }
+                return null;
+            });
+
+            assertEquals(0, backfillStorage.getBackfillPendingUsersCount(appIdentifier));
+            assertEquals(0, backfillStorage.verifyBackfillCompleteness(appIdentifier));
+        } finally {
+            process.kill();
+            assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
+        }
+    }
+
+    /**
+     * A user removed from every tenant has no all_auth_recipe_users rows but still has a login method in the per-app
+     * recipe table. Without account info that user would be unreachable after MIGRATED, so it must still count.
+     */
+    @Test
+    public void verifyBackfillCompletenessCountsUsersRemovedFromAllTenants() throws Exception {
+        TestingProcessManager.TestingProcess process = startProcess();
+        try {
+            Main main = process.getProcess();
+            if (StorageLayer.getStorage(main).getType() != STORAGE_TYPE.SQL) {
+                return;
+            }
+
+            Start storage = (Start) StorageLayer.getStorage(main);
+            MigrationBackfillStorage backfillStorage = (MigrationBackfillStorage) storage;
+            AppIdentifier appIdentifier = new AppIdentifier(null, null);
+
+            AuthRecipeUserInfo user = EmailPassword.signUp(main, "verify-tenantless@example.com", "password123");
+            String userId = user.getSupertokensUserId();
+            simulateLegacyState(storage, userId);
+            storage.startTransaction(con -> {
+                Connection sqlCon = (Connection) con.getConnection();
+                try (Statement stmt = sqlCon.createStatement()) {
+                    stmt.executeUpdate("DELETE FROM " + Config.getConfig(storage).getUsersTable()
+                            + " WHERE user_id = '" + userId + "'");
+                }
+                return null;
+            });
+
+            assertEquals(1, backfillStorage.verifyBackfillCompleteness(appIdentifier));
+
+            backfillStorage.backfillUsersBatch(appIdentifier, 100);
+
+            assertEquals(0, backfillStorage.verifyBackfillCompleteness(appIdentifier));
+        } finally {
+            process.kill();
+            assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
+        }
+    }
+
+    /**
      * Users signed up while the core runs LEGACY mode have no reservation-table rows,
      * so they must be part of the backfill pending set — otherwise they are permanently
      * skipped by the backfill and surface as inconsistent once the tenant advances.

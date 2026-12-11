@@ -12,6 +12,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fixes SAML logins without a `state` failing on databases set up with `migration-scripts/v9.3.0.sql`, which
   created `saml_relay_state.state` as `NOT NULL`. The plugin drops that constraint at startup, and the 9.3.0 script
   and its migration block now define the column as nullable.
+- The backfill completeness check before `MIGRATED` only counts users with a login method but no account info, so
+  users with no login method left (such as the anchor of a linked group) no longer block the transition.
 
 ## [10.3.1]
 
