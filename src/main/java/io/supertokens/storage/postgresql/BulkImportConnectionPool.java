@@ -67,7 +67,8 @@ public class BulkImportConnectionPool implements BulkImportProxyStoragePool {
             throw new IllegalArgumentException("maxConnections must be >= 1, got " + maxConnections);
         }
         PostgreSQLConfig userConfig = Config.getConfig(owner);
-        HikariConfig config = ConnectionPool.newHikariConfig(userConfig, owner.getUserPoolId() + "~bulk-import");
+        HikariConfig config = ConnectionPool.newHikariConfig(userConfig,
+                userConfig.getMetricPoolName() + ":bulk-import");
         config.setMaximumPoolSize(maxConnections);
         config.setMinimumIdle(0);
         config.setIdleTimeout(IDLE_TIMEOUT_MS);

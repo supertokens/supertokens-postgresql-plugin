@@ -72,7 +72,7 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         }
 
         PostgreSQLConfig userConfig = Config.getConfig(start);
-        HikariConfig config = newHikariConfig(userConfig, start.getUserPoolId() + "~" + start.getConnectionPoolId());
+        HikariConfig config = newHikariConfig(userConfig, userConfig.getMetricPoolName());
         config.setMaximumPoolSize(userConfig.getConnectionPoolSize());
         if (userConfig.getMinimumIdleConnections() != null) {
             config.setMinimumIdle(userConfig.getMinimumIdleConnections());
@@ -122,6 +122,9 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         String databaseName = userConfig.getDatabaseName();
 
         String attributes = userConfig.getConnectionAttributes();
+        if (attributes == null) {
+            attributes = "";
+        }
         if (!attributes.equals("")) {
             attributes = "?" + attributes;
         }
@@ -136,19 +139,33 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         if (userConfig.getPassword() != null && !userConfig.getPassword().equals("")) {
             config.setPassword(userConfig.getPassword());
         }
-        config.setConnectionTimeout(5000);
-        config.addDataSourceProperty("cachePrepStmts", "true");
-        config.addDataSourceProperty("prepStmtCacheSize", "250");
-        config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
+
+        config.setConnectionTimeout(userConfig.getConnectionTimeoutMs());
+        config.setMaxLifetime(userConfig.getMaxLifetimeMs());
+        config.setKeepaliveTime(userConfig.getKeepaliveTimeMs());
+        config.setLeakDetectionThreshold(userConfig.getLeakDetectionThresholdMs());
+        config.setRegisterMbeans(userConfig.isRegisterJmxMbeans());
+
+        // Declare READ_COMMITTED to Hikari instead of running session-level SET SESSION CHARACTERISTICS
+        // init SQL: pgjdbc defaults to READ COMMITTED so Hikari skips any SET on connect, and avoiding
+        // session-level SET keeps connections safe behind PgBouncer transaction pooling.
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
+
+        // pgjdbc URL query params override dataSourceProperties, so these act as per-pool defaults.
         config.addDataSourceProperty("tcpKeepAlive", "true");
-        config.addDataSourceProperty("socketTimeout", "60");
-        config.setConnectionInitSql(
-                "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        // TODO: set maxLifetimeValue to lesser than 10 mins so that the following error doesnt happen:
-        // io.supertokens.storage.postgresql.HikariLoggingAppender.doAppend(HikariLoggingAppender.java:117) |
-        // SuperTokens
-        // - Failed to validate connection org.mariadb.jdbc.MariaDbConnection@79af83ae (Connection.setNetworkTimeout
-        // cannot be called on a closed connection). Possibly consider using a shorter maxLifetime value.
+        config.addDataSourceProperty("connectTimeout", String.valueOf(userConfig.getConnectTimeoutSec()));
+        config.addDataSourceProperty("socketTimeout", String.valueOf(userConfig.getSocketTimeoutSec()));
+        config.addDataSourceProperty("prepareThreshold", String.valueOf(userConfig.getPrepareThreshold()));
+        config.addDataSourceProperty("preparedStatementCacheQueries",
+                String.valueOf(userConfig.getPreparedStatementCacheQueries()));
+        config.addDataSourceProperty("preparedStatementCacheSizeMiB",
+                String.valueOf(userConfig.getPreparedStatementCacheSizeMiB()));
+        config.addDataSourceProperty("reWriteBatchedInserts", String.valueOf(userConfig.isRewriteBatchedInserts()));
+        config.addDataSourceProperty("ApplicationName", userConfig.getApplicationName());
+        if (userConfig.getStatementTimeoutMs() > 0
+                && !(attributes.contains("?options=") || attributes.contains("&options="))) {
+            config.addDataSourceProperty("options", "-c statement_timeout=" + userConfig.getStatementTimeoutMs());
+        }
         config.setPoolName(poolName);
         return config;
     }
@@ -243,16 +260,19 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
     }
 
     private static Connection getNewConnection(Start start) throws SQLException, StorageQueryException {
-        if (getInstance(start) == null) {
+        ConnectionPool pool = getInstance(start);
+        if (pool == null) {
             throw new IllegalStateException("Please call initPool before getConnection");
         }
         if (!start.enabled) {
             throw new SQLException("Storage layer disabled");
         }
-        if (getInstance(start).hikariDataSource == null) {
-            getInstance(start).initialiseHikariDataSource();
+        HikariDataSource dataSource = pool.hikariDataSource;
+        if (dataSource == null) {
+            pool.initialiseHikariDataSource();
+            dataSource = pool.hikariDataSource;
         }
-        return getInstance(start).hikariDataSource.getConnection();
+        return dataSource.getConnection();
     }
 
     public static Connection getConnectionForProxyStorage(Start start) throws SQLException, StorageQueryException {

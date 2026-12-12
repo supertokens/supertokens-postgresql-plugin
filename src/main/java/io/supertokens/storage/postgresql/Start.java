@@ -157,7 +157,11 @@ public class Start
             "postgresql_database_name", "postgresql_table_schema", "postgresql_idle_connection_timeout",
             "postgresql_minimum_idle_connections", "postgresql_connection_attributes", "postgresql_connection_scheme",
             "postgresql_table_names_prefix", "postgresql_users_count_chunk_size", "postgresql_users_count_chunk_timeout",
-            "postgresql_users_count_max_duration"
+            "postgresql_users_count_max_duration", "postgresql_connection_timeout_ms", "postgresql_max_lifetime_ms",
+            "postgresql_keepalive_time_ms", "postgresql_leak_detection_threshold_ms", "postgresql_connect_timeout_sec",
+            "postgresql_socket_timeout_sec", "postgresql_statement_timeout_ms", "postgresql_prepare_threshold",
+            "postgresql_prepared_statement_cache_queries", "postgresql_prepared_statement_cache_size_mib",
+            "postgresql_rewrite_batched_inserts", "postgresql_application_name", "postgresql_register_jmx_mbeans"
     };
     // ReentrantLock, not a monitor: see ConnectionPool.initLock. Held only while wiring loggers, but a virtual
     // thread parked on a monitor is pinned, so keep the storage-init path free of synchronized sections.
@@ -436,7 +440,11 @@ public class Start
             }
         } catch (Exception e) {
             if (con != null) {
-                con.rollback();
+                try {
+                    con.rollback();
+                } catch (SQLException rollbackFailure) {
+                    e.addSuppressed(rollbackFailure);
+                }
             }
             throw e;
         } finally {
