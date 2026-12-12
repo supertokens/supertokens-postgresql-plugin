@@ -18,6 +18,7 @@
 package io.supertokens.storage.postgresql.test;
 
 import io.supertokens.ProcessState;
+import io.supertokens.pluginInterface.LastActiveRollupBatch;
 import io.supertokens.pluginInterface.STORAGE_TYPE;
 import io.supertokens.pluginInterface.auditlog.AuditLogEvent;
 import io.supertokens.pluginInterface.auditlog.RollupEventTypes;
@@ -36,6 +37,8 @@ import org.junit.rules.TestRule;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -638,6 +641,107 @@ public class ActivityLogRollupTest {
         stopProcess(process);
     }
 
+    /**
+     * The batched fold (core#1531) folds every user of the window exactly like the single-statement fold, a
+     * bounded number of users per transaction, each batch continuing after the previous batch's last user.
+     */
+    @Test
+    public void batchedFoldCoversEveryUserOfTheWindow() throws Exception {
+        TestingProcessManager.TestingProcess process = startProcess();
+        Start storage = (Start) StorageLayer.getStorage(process.getProcess());
+        if (storage == null) {
+            return;
+        }
+        String log = Config.getConfig(storage).getActivityLogTable();
+
+        long base = System.currentTimeMillis();
+        for (int i = 0; i < 5; i++) {
+            String user = "rollup-batched-" + i;
+            registerUser(storage, APP_ID, user);
+            insertActivityEvent(storage, log, user, base + 1000 + i);
+            insertActivityEvent(storage, log, user, base + 2000 + i); // each user's most recent
+        }
+
+        List<LastActiveRollupBatch> batches = runBatchedRollup(storage, base, base + 10000, 2);
+
+        // 5 users in batches of 2: two full batches, then the last one.
+        assertEquals(3, batches.size());
+        assertEquals(LastActiveRollupBatch.Outcome.MORE, batches.get(0).outcome);
+        assertEquals("rollup-batched-1", batches.get(0).lastUserId);
+        assertEquals("rollup-batched-3", batches.get(1).lastUserId);
+        assertEquals(LastActiveRollupBatch.Outcome.DONE, batches.get(2).outcome);
+        for (int i = 0; i < 5; i++) {
+            assertEquals(Long.valueOf(base + 2000 + i), getLastActive(storage, "rollup-batched-" + i));
+        }
+
+        stopProcess(process);
+    }
+
+    /**
+     * When the window's users fill the last batch exactly, the next batch is empty and finishes the window.
+     */
+    @Test
+    public void batchedFoldFinishesWithAnEmptyBatchWhenTheUsersFillTheLastOne() throws Exception {
+        TestingProcessManager.TestingProcess process = startProcess();
+        Start storage = (Start) StorageLayer.getStorage(process.getProcess());
+        if (storage == null) {
+            return;
+        }
+        String log = Config.getConfig(storage).getActivityLogTable();
+
+        long base = System.currentTimeMillis();
+        for (int i = 0; i < 4; i++) {
+            String user = "rollup-batched-exact-" + i;
+            registerUser(storage, APP_ID, user);
+            insertActivityEvent(storage, log, user, base + 1000 + i);
+        }
+
+        List<LastActiveRollupBatch> batches = runBatchedRollup(storage, base, base + 10000, 2);
+
+        assertEquals(3, batches.size());
+        assertEquals(LastActiveRollupBatch.Outcome.MORE, batches.get(1).outcome);
+        assertEquals(LastActiveRollupBatch.Outcome.DONE, batches.get(2).outcome);
+        for (int i = 0; i < 4; i++) {
+            assertEquals(Long.valueOf(base + 1000 + i), getLastActive(storage, "rollup-batched-exact-" + i));
+        }
+
+        stopProcess(process);
+    }
+
+    /**
+     * The batch that finishes the window runs the reconcile: a recipe user linked away in the window loses its
+     * row, as with the single-statement fold.
+     */
+    @Test
+    public void batchedFoldReconcilesLinkedAwayUsers() throws Exception {
+        TestingProcessManager.TestingProcess process = startProcess();
+        Start storage = (Start) StorageLayer.getStorage(process.getProcess());
+        if (storage == null) {
+            return;
+        }
+        String log = Config.getConfig(storage).getActivityLogTable();
+
+        long base = System.currentTimeMillis();
+        String primaryUser = "rollup-batched-primary";
+        String recipeUser = "rollup-batched-recipe";
+        String otherUser = "rollup-batched-other";
+        registerUser(storage, APP_ID, primaryUser);
+        registerUser(storage, APP_ID, recipeUser);
+        registerUser(storage, APP_ID, otherUser);
+        insertActivityEvent(storage, log, recipeUser, base + 1000);
+        insertActivityEvent(storage, log, otherUser, base + 2000);
+        insertAccountLinkingEvent(storage, log, recipeUser, primaryUser, base + 3000);
+
+        List<LastActiveRollupBatch> batches = runBatchedRollup(storage, base, base + 10000, 1);
+
+        assertEquals(LastActiveRollupBatch.Outcome.DONE, batches.get(batches.size() - 1).outcome);
+        assertEquals(Long.valueOf(base + 3000), getLastActive(storage, primaryUser));
+        assertNull(getLastActive(storage, recipeUser));
+        assertEquals(Long.valueOf(base + 2000), getLastActive(storage, otherUser));
+
+        stopProcess(process);
+    }
+
     private String getXmin(Start storage, String ulaTable, String userId) throws Exception {
         return getSystemColumn(storage, ulaTable, userId, "xmin");
     }
@@ -675,6 +779,24 @@ public class ActivityLogRollupTest {
     private void stopProcess(TestingProcessManager.TestingProcess process) throws Exception {
         process.kill();
         assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
+    }
+
+    /* Folds [start, end) batch by batch, each batch committed on its own, like core's rollup does. */
+    private List<LastActiveRollupBatch> runBatchedRollup(Start storage, long windowStartMillis, long windowEndMillis,
+                                                         int maxUsers) throws Exception {
+        List<LastActiveRollupBatch> batches = new ArrayList<>();
+        LastActiveRollupBatch after = null;
+        do {
+            final LastActiveRollupBatch cursor = after;
+            after = storage.startTransaction(con -> {
+                LastActiveRollupBatch b = storage.rollupLastActiveFromActivityLogBatch_Transaction(con,
+                        windowStartMillis, windowEndMillis, cursor, maxUsers);
+                storage.commitTransaction(con);
+                return b;
+            });
+            batches.add(after);
+        } while (after.outcome == LastActiveRollupBatch.Outcome.MORE && batches.size() < 100);
+        return batches;
     }
 
     private void runRollup(Start storage, long windowStartMillis) throws Exception {

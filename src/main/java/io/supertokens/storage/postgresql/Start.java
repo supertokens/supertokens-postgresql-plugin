@@ -6283,4 +6283,20 @@ public class Start
             throw new StorageQueryException(e);
         }
     }
+
+    @Override
+    public LastActiveRollupBatch rollupLastActiveFromActivityLogBatch_Transaction(TransactionConnection con,
+                                                                              long windowStartMillis,
+                                                                              long windowEndMillis,
+                                                                              LastActiveRollupBatch after,
+                                                                              int maxUsers)
+            throws StorageQueryException {
+        try {
+            Connection sqlCon = (Connection) con.getConnection();
+            return ActiveUsersQueries.rollupLastActiveFromActivityLogBatch_Transaction(this, sqlCon, windowStartMillis,
+                    windowEndMillis, after, maxUsers);
+        } catch (SQLException e) {
+            throw new StorageQueryException(e);
+        }
+    }
 }

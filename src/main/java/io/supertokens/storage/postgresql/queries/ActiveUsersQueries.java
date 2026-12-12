@@ -1,5 +1,6 @@
 package io.supertokens.storage.postgresql.queries;
 
+import io.supertokens.pluginInterface.LastActiveRollupBatch;
 import io.supertokens.pluginInterface.auditlog.LifecycleEventType;
 import io.supertokens.pluginInterface.auditlog.RollupEventTypes;
 import io.supertokens.pluginInterface.exceptions.StorageQueryException;
@@ -288,6 +289,81 @@ public class ActiveUsersQueries {
             pst.setLong(2, windowEndMillis);
         });
 
+        reconcileLinkedAwayUsers(start, con, windowStartMillis, windowEndMillis);
+        return true;
+    }
+
+    /**
+     * One batch of {@link #rollupLastActiveFromActivityLog_Transaction}: the same fold for at most {@code maxUsers}
+     * of the window's users, the next ones after the cursor in (app_id, user_id) order, so a window with many
+     * active users is committed in several short transactions instead of one statement that can outlast the
+     * connection's socket timeout (core#1531). Users are grouped first and then checked and upserted in key
+     * order, which keeps each batch's index and heap reads close together; the pages the probe reads are still
+     * cached when the upsert writes them. The batch that finishes the window also runs the reconcile.
+     */
+    public static LastActiveRollupBatch rollupLastActiveFromActivityLogBatch_Transaction(
+            Start start, Connection con, long windowStartMillis, long windowEndMillis,
+            LastActiveRollupBatch after, int maxUsers)
+            throws StorageQueryException, SQLException {
+        try {
+            io.supertokens.storage.postgresql.queries.Utils.takeAdvisoryLock(con, LAST_ACTIVE_ROLLUP_LOCK_KEY);
+        } catch (StorageQueryException e) {
+            if (e.getCause() instanceof io.supertokens.storage.postgresql.LockFailure) {
+                return LastActiveRollupBatch.skipped();
+            }
+            throw e;
+        }
+
+        String userLastActiveTable = Config.getConfig(start).getUserLastActiveTable();
+        String activityLogTable = Config.getConfig(start).getActivityLogTable();
+        String appIdToUserIdTable = Config.getConfig(start).getAppIdToUserIdTable();
+        boolean hasCursor = after != null && after.outcome == LastActiveRollupBatch.Outcome.MORE;
+
+        // The same fold as rollupLastActiveFromActivityLog_Transaction (residency guard, probe before the upsert,
+        // monotonic upsert), for one key-ordered batch of the window's users.
+        String QUERY = "WITH batch AS (SELECT app_id, primary_or_recipe_user_id AS user_id,"
+                + " MAX(created_at) AS last_active_time FROM " + activityLogTable
+                + " WHERE event_type IN (" + RollupEventTypes.sqlInList() + ") AND created_at >= ? AND created_at < ?"
+                + (hasCursor ? " AND (app_id, primary_or_recipe_user_id) > (?, ?)" : "")
+                + " GROUP BY app_id, primary_or_recipe_user_id ORDER BY app_id, primary_or_recipe_user_id LIMIT ?),"
+                + " folded AS (INSERT INTO " + userLastActiveTable + " (app_id, user_id, last_active_time)"
+                + " SELECT b.app_id, b.user_id, b.last_active_time FROM batch b"
+                + " WHERE EXISTS (SELECT 1 FROM " + appIdToUserIdTable + " aiu"
+                + " WHERE aiu.app_id = b.app_id AND aiu.user_id = b.user_id)"
+                + " AND NOT EXISTS (SELECT 1 FROM " + userLastActiveTable + " cur"
+                + " WHERE cur.app_id = b.app_id AND cur.user_id = b.user_id"
+                + " AND cur.last_active_time >= b.last_active_time)"
+                + " ON CONFLICT (app_id, user_id) DO UPDATE SET last_active_time = EXCLUDED.last_active_time"
+                + " WHERE " + userLastActiveTable + ".last_active_time < EXCLUDED.last_active_time RETURNING 1)"
+                + " SELECT (SELECT count(*) FROM batch) AS users, (SELECT count(*) FROM folded) AS written,"
+                + " last.app_id, last.user_id FROM (SELECT 1) one LEFT JOIN"
+                + " (SELECT app_id, user_id FROM batch ORDER BY app_id DESC, user_id DESC LIMIT 1) last ON true";
+        LastActiveRollupBatch result = execute(con, QUERY, pst -> {
+            int i = 1;
+            pst.setLong(i++, windowStartMillis);
+            pst.setLong(i++, windowEndMillis);
+            if (hasCursor) {
+                pst.setString(i++, after.lastAppId);
+                pst.setString(i++, after.lastUserId);
+            }
+            pst.setInt(i, maxUsers);
+        }, rs -> {
+            rs.next();
+            return rs.getLong("users") >= maxUsers
+                    ? LastActiveRollupBatch.more(rs.getString("app_id"), rs.getString("user_id"))
+                    : LastActiveRollupBatch.done();
+        });
+        if (result.outcome == LastActiveRollupBatch.Outcome.DONE) {
+            reconcileLinkedAwayUsers(start, con, windowStartMillis, windowEndMillis);
+        }
+        return result;
+    }
+
+    private static void reconcileLinkedAwayUsers(Start start, Connection con, long windowStartMillis,
+                                                 long windowEndMillis)
+            throws SQLException, StorageQueryException {
+        String userLastActiveTable = Config.getConfig(start).getUserLastActiveTable();
+        String activityLogTable = Config.getConfig(start).getActivityLogTable();
         // The ordering guard (al.created_at >= ula.last_active_time) makes the reconcile
         // order-insensitive: only delete a linked-away recipe user's projection row when the link event
         // is not older than the row's stored last-active. A user linked, unlinked, then active again in
@@ -302,7 +378,6 @@ public class ActiveUsersQueries {
             pst.setLong(1, windowStartMillis);
             pst.setLong(2, windowEndMillis);
         });
-        return true;
     }
 
     public static void deleteUserActive_Transaction(Connection con, Start start, AppIdentifier appIdentifier,
