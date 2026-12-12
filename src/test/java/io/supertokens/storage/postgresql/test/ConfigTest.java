@@ -682,7 +682,7 @@ public class ConfigTest {
             TestingProcessManager.TestingProcess process = TestingProcessManager.start(args);
             assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STARTED));
             PostgreSQLConfig config = Config.getConfig((Start) StorageLayer.getStorage(process.getProcess()));
-            assertEquals(config.getConnectionAttributes(), "key1=value1&allowPublicKeyRetrieval=true");
+            assertEquals(config.getConnectionAttributes(), "key1=value1");
 
             process.kill();
             assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
@@ -729,8 +729,7 @@ public class ConfigTest {
         userConfig.validateAndNormalise();
 
         String hostname = userConfig.getHostName();
-        assertEquals("Config getAttributes did not match default", config.getConnectionAttributes(),
-                "allowPublicKeyRetrieval=true");
+        assertEquals("Config getAttributes did not match default", config.getConnectionAttributes(), "");
         assertEquals("Config getSchema did not match default", config.getConnectionScheme(), "postgresql");
         assertEquals("Config connectionPoolSize did not match default", config.getConnectionPoolSize(), 10);
         assertEquals("Config databaseName does not match default", config.getDatabaseName(), userConfig.getDatabaseName());

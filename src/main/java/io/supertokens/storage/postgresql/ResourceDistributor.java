@@ -17,16 +17,18 @@
 
 package io.supertokens.storage.postgresql;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
-// the purpose of this class is to tie singleton classes to s specific main instance. So that 
+// the purpose of this class is to tie singleton classes to s specific main instance. So that
 // when the main instance dies, those singleton classes die too.
 
 public class ResourceDistributor {
 
     private final Object lock = new Object();
-    private Map<String, SingletonResource> resources = new HashMap<String, SingletonResource>();
+    // ConcurrentHashMap so that getResource() is lock-free and thread-safe: it is on the hot path of
+    // every query (ConnectionPool/Config lookups) and used to take a monitor lock on every read.
+    private Map<String, SingletonResource> resources = new ConcurrentHashMap<>();
 
     public SingletonResource getResource(String key) {
         return resources.get(key);

@@ -157,7 +157,11 @@ public class Start
             "postgresql_database_name", "postgresql_table_schema", "postgresql_idle_connection_timeout",
             "postgresql_minimum_idle_connections", "postgresql_connection_attributes", "postgresql_connection_scheme",
             "postgresql_table_names_prefix", "postgresql_users_count_chunk_size", "postgresql_users_count_chunk_timeout",
-            "postgresql_users_count_max_duration"
+            "postgresql_users_count_max_duration", "postgresql_connection_timeout_ms", "postgresql_max_lifetime_ms",
+            "postgresql_keepalive_time_ms", "postgresql_leak_detection_threshold_ms", "postgresql_connect_timeout_sec",
+            "postgresql_socket_timeout_sec", "postgresql_statement_timeout_ms", "postgresql_prepare_threshold",
+            "postgresql_prepared_statement_cache_queries", "postgresql_prepared_statement_cache_size_mib",
+            "postgresql_rewrite_batched_inserts", "postgresql_application_name", "postgresql_register_jmx_mbeans"
     };
     // ReentrantLock, not a monitor: see ConnectionPool.initLock. Held only while wiring loggers, but a virtual
     // thread parked on a monitor is pinned, so keep the storage-init path free of synchronized sections.
@@ -419,35 +423,67 @@ public class Start
 
     protected <T> T startTransactionHelper(TransactionLogic<T> logic)
             throws StorageQueryException, StorageTransactionLogicException, SQLException, TenantOrAppNotFoundException {
-        Connection con = null;
+        Connection con = ConnectionPool.getConnection(this);
+        return runTransactionOnConnection(this, con, logic);
+    }
+
+    static <T> T runTransactionOnConnection(Start start, Connection con, TransactionLogic<T> logic)
+            throws StorageQueryException, StorageTransactionLogicException, SQLException, TenantOrAppNotFoundException {
+        Throwable primary = null;
         try {
-            con = ConnectionPool.getConnection(this);
             con.setAutoCommit(false);
-            // Transactions run at READ COMMITTED, which pooled connections are already at (the pool's
-            // connectionInitSql), so there is nothing to read, set or reset around the transaction.
+            // Transactions run at READ COMMITTED, which pooled connections are already at (via Hikari's
+            // transactionIsolation setting), so there is nothing to read, set or reset around the transaction.
             // Mark this thread as holding a connection from this pool for the duration of the callback, so
             // that a nested same-pool borrow (a helper not threading `con`) is caught by ConnectionPool's
             // test-only guard against pool-exhausting call chains.
-            String guardKey = ConnectionPool.enterTransaction(this);
+            String guardKey = start != null ? ConnectionPool.enterTransaction(start) : null;
             try {
                 return logic.mainLogicAndCommit(new TransactionConnection(con));
             } finally {
                 ConnectionPool.exitTransaction(guardKey);
             }
-        } catch (Exception e) {
-            if (con != null) {
+        } catch (Throwable t) {
+            primary = t;
+            try {
                 con.rollback();
+            } catch (Throwable rollbackFailure) {
+                primary.addSuppressed(rollbackFailure);
             }
-            throw e;
+            throw t;
         } finally {
-            if (con != null) {
-                try {
-                    con.setAutoCommit(true);
-                } finally {
-                    // must run even if the reset above throws: a connection that is never closed is never
-                    // returned to the pool, permanently shrinking it
-                    con.close();
+            Throwable cleanupFailure = null;
+            try {
+                con.setAutoCommit(true);
+            } catch (Throwable t) {
+                if (primary != null) {
+                    primary.addSuppressed(t);
+                } else {
+                    cleanupFailure = t;
                 }
+            }
+            try {
+                // must run even if the reset above throws: a connection that is never closed is never
+                // returned to the pool, permanently shrinking it
+                con.close();
+            } catch (Throwable t) {
+                if (primary != null) {
+                    primary.addSuppressed(t);
+                } else if (cleanupFailure != null) {
+                    cleanupFailure.addSuppressed(t);
+                } else {
+                    cleanupFailure = t;
+                }
+            }
+            if (primary == null && cleanupFailure != null) {
+                if (cleanupFailure instanceof SQLException) {
+                    throw (SQLException) cleanupFailure;
+                } else if (cleanupFailure instanceof RuntimeException) {
+                    throw (RuntimeException) cleanupFailure;
+                } else if (cleanupFailure instanceof Error) {
+                    throw (Error) cleanupFailure;
+                }
+                throw new RuntimeException(cleanupFailure);
             }
         }
     }
