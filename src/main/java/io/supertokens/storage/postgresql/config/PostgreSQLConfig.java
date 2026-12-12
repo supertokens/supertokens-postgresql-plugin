@@ -1183,21 +1183,31 @@ public class PostgreSQLConfig {
         return sha256Hex(input, 4);
     }
 
+    private static String sanitizePoolNameSegment(String value) {
+        if (value == null || value.isEmpty()) {
+            return "_";
+        }
+        // HikariCP rejects ':' in poolName when JMX is enabled, and javax.management.ObjectName
+        // rejects ',', '=', '*', '?', '"', and control characters in unquoted values.
+        return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
     /**
-     * A short, low-cardinality and secret-free pool name for Hikari log lines, metrics and JMX:
-     * {@code "pg:<database>.<schema>:<8 hex chars>"}. Unlike {@link #getUserPoolId()} and
+     * A short, low-cardinality, JMX-safe and secret-free pool name for Hikari log lines, metrics and JMX:
+     * {@code "pg-<database>.<schema>-<8 hex chars>"}. Unlike {@link #getUserPoolId()} and
      * {@link #getConnectionPoolId()} — which must stay verbatim for StorageLayer deduplication —
-     * this name is meant to be human-readable, so everything identifying (user, password, URI
-     * attributes) is folded into a SHA-256 digest instead of being included. The digest input is
-     * the full {@code userPoolId~connectionPoolId} pair, so two pools that differ in any pool
-     * or user config still get distinct names, which prevents JMX MBean name collisions.
+     * this name is meant to be human-readable and JMX-safe (no colons or ObjectName metacharacters), so
+     * everything identifying (user, password, URI attributes) is folded into a SHA-256 digest instead of
+     * being included. The digest input is the full {@code userPoolId~connectionPoolId} pair, so two pools
+     * that differ in any pool or user config still get distinct names, preventing JMX MBean collisions.
      */
     public String getMetricPoolName() {
         String cached = cachedMetricPoolName;
         if (cached != null) {
             return cached;
         }
-        String computed = "pg:" + postgresql_database_name + "." + postgresql_table_schema + ":"
+        String computed = "pg-" + sanitizePoolNameSegment(postgresql_database_name) + "."
+                + sanitizePoolNameSegment(postgresql_table_schema) + "-"
                 + shortHash(getUserPoolId() + "~" + getConnectionPoolId());
         if (isValidAndNormalised) {
             cachedMetricPoolName = computed;

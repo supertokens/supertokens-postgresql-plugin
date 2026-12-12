@@ -216,7 +216,9 @@ public class PoolConfigAndTxOptimizationTest {
 
         assertTrue("metric pool name must be short (got " + poolName.length() + " chars): " + poolName,
                 poolName.length() <= 64);
-        assertTrue("metric pool name must start with the pg: prefix: " + poolName, poolName.startsWith("pg:"));
+        assertTrue("metric pool name must start with the pg- prefix: " + poolName, poolName.startsWith("pg-"));
+        assertFalse("metric pool name must not contain ':' (disallowed by Hikari JMX): " + poolName,
+                poolName.contains(":"));
         assertEquals("metric pool name must be deterministic", poolName, config.getMetricPoolName());
         assertFalse("metric pool name must never contain the password",
                 poolName.contains("s3cr3t-Db-Passw0rd!"));
