@@ -65,7 +65,7 @@ public class OtelDbInstrumentationUnitTest {
 
     private static final String DB_SYSTEM = "postgresql";
     private static final String DB_NAMESPACE = "supertokens.public";
-    private static final String POOL_NAME = "pg:supertokens.public:abc12345";
+    private static final String POOL_NAME = "pg-supertokens.public-abc12345";
 
     private static List<PreparedStatementValueSetter> nSetters(int n) {
         List<PreparedStatementValueSetter> setters = new ArrayList<>();
@@ -449,12 +449,12 @@ public class OtelDbInstrumentationUnitTest {
             }
         };
 
-        IMetricsTracker tracker = new HikariOtelMetricsTrackerFactory(otel).create("pg:mydb.public:deadbeef",
+        IMetricsTracker tracker = new HikariOtelMetricsTrackerFactory(otel).create("pg-mydb.public-deadbeef",
                 poolStats);
 
         ArgumentCaptor<ConnectionPoolMetricsSupplier> supplierCaptor =
                 ArgumentCaptor.forClass(ConnectionPoolMetricsSupplier.class);
-        verify(otel).registerConnectionPoolMetrics(eq("pg:mydb.public:deadbeef"), supplierCaptor.capture());
+        verify(otel).registerConnectionPoolMetrics(eq("pg-mydb.public-deadbeef"), supplierCaptor.capture());
         ConnectionPoolMetricsSupplier supplier = supplierCaptor.getValue();
         assertEquals(3, supplier.getActiveConnections());
         assertEquals(4, supplier.getIdleConnections());
@@ -490,7 +490,7 @@ public class OtelDbInstrumentationUnitTest {
     public void testBindNestedScopesRestoreAndRemoveThreadLocal() throws Exception {
         OtelProvider otel = mock(OtelProvider.class);
         DbTelemetryContext ctx1 = ctxWith(otel);
-        DbTelemetryContext ctx2 = new DbTelemetryContext(otel, "other.namespace", "pg:other:feedface");
+        DbTelemetryContext ctx2 = new DbTelemetryContext(otel, "other.namespace", "pg-other-feedface");
 
         assertNull(DbTelemetryContext.current());
         try (DbTelemetryContext.Scope outer = DbTelemetryContext.bind(ctx1)) {
@@ -545,11 +545,11 @@ public class OtelDbInstrumentationUnitTest {
     public void testWithPoolNameKeepsProviderAndNamespace() {
         OtelProvider otel = mock(OtelProvider.class);
         DbTelemetryContext ctx = ctxWith(otel);
-        DbTelemetryContext bulkImport = ctx.withPoolName(POOL_NAME + ":bulk-import");
+        DbTelemetryContext bulkImport = ctx.withPoolName(POOL_NAME + "-bulk-import");
 
         assertSame(otel, bulkImport.otelProvider());
         assertEquals(DB_NAMESPACE, bulkImport.dbNamespace());
-        assertEquals(POOL_NAME + ":bulk-import", bulkImport.poolName());
+        assertEquals(POOL_NAME + "-bulk-import", bulkImport.poolName());
         // the original context is untouched (immutable holder)
         assertEquals(POOL_NAME, ctx.poolName());
     }

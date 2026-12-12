@@ -98,8 +98,8 @@ public class OtelDbLiveTest {
             assertEquals("SELECT", querySpan.operationName);
             assertEquals("SELECT app_id_to_user_id", querySpan.spanName);
             assertEquals("GeneralQueries.findUserIdsThatExist", querySpan.querySummary);
-            assertTrue("Expected clean pg:<db>.<schema>:<8hex> poolName, got: " + querySpan.poolName,
-                    querySpan.poolName.matches("^pg:[^.]+\\.public:[0-9a-f]{8}$"));
+            assertTrue("Expected clean pg-<db>.<schema>-<8hex> poolName, got: " + querySpan.poolName,
+                    querySpan.poolName.matches("^pg-[^.]+\\.public-[0-9a-f]{8}$"));
 
             RecordedOpMetric opMetric = recorder.opMetrics.stream()
                     .filter(m -> "app_id_to_user_id".equals(m.collectionName))

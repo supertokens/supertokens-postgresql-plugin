@@ -26,6 +26,8 @@ import io.supertokens.storage.postgresql.config.Config;
 import io.supertokens.storage.postgresql.config.PostgreSQLConfig;
 import io.supertokens.storage.postgresql.output.Logging;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.text.DecimalFormat;
@@ -35,10 +37,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
 
 public class ConnectionPool extends ResourceDistributor.SingletonResource {
 
     private static final String RESOURCE_KEY = "io.supertokens.storage.postgresql.ConnectionPool";
+    private static final Pattern STATEMENT_TIMEOUT_OPTION =
+            Pattern.compile("(?i)(?:^|\\s|-c|--)statement[_-]timeout\\s*=");
     // volatile: getConnection() checks it for null outside initLock (a racy read before this change too)
     private volatile HikariDataSource hikariDataSource;
     private final Start start;
@@ -128,13 +133,12 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
 
         String databaseName = userConfig.getDatabaseName();
 
-        String attributes = userConfig.getConnectionAttributes();
-        if (attributes == null) {
-            attributes = "";
+        String rawAttributes = userConfig.getConnectionAttributes();
+        if (rawAttributes == null) {
+            rawAttributes = "";
         }
-        if (!attributes.equals("")) {
-            attributes = "?" + attributes;
-        }
+        rawAttributes = applyStatementTimeout(rawAttributes, userConfig.getStatementTimeoutMs(), config);
+        String attributes = rawAttributes.isEmpty() ? "" : "?" + rawAttributes;
 
         String jdbcUrl = "jdbc:" + scheme + "://" + hostName + port + "/" + databaseName + attributes;
         config.setJdbcUrl(jdbcUrl);
@@ -169,12 +173,51 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
                 String.valueOf(userConfig.getPreparedStatementCacheSizeMiB()));
         config.addDataSourceProperty("reWriteBatchedInserts", String.valueOf(userConfig.isRewriteBatchedInserts()));
         config.addDataSourceProperty("ApplicationName", userConfig.getApplicationName());
-        if (userConfig.getStatementTimeoutMs() > 0
-                && !(attributes.contains("?options=") || attributes.contains("&options="))) {
-            config.addDataSourceProperty("options", "-c statement_timeout=" + userConfig.getStatementTimeoutMs());
-        }
         config.setPoolName(poolName);
         return config;
+    }
+
+    /**
+     * Applies {@code postgresql_statement_timeout_ms} via pgjdbc's {@code options} startup parameter.
+     * Because URL query parameters override {@code dataSourceProperties} in pgjdbc, an unrelated URI
+     * {@code options=...} value (such as {@code timezone=UTC} or a Neon endpoint) would shadow a property-level
+     * {@code options} entry; in that case we merge {@code -c statement_timeout=<ms>} into the URI's {@code options}
+     * parameter unless those options already configure {@code statement_timeout}.
+     */
+    private static String applyStatementTimeout(String rawAttributes, int statementTimeoutMs, HikariConfig config) {
+        if (statementTimeoutMs <= 0) {
+            return rawAttributes;
+        }
+        if (rawAttributes.isEmpty()) {
+            config.addDataSourceProperty("options", "-c statement_timeout=" + statementTimeoutMs);
+            return rawAttributes;
+        }
+        String[] segments = rawAttributes.split("&", -1);
+        int lastOptionsIndex = -1;
+        for (int i = 0; i < segments.length; i++) {
+            if (segments[i].equals("options") || segments[i].startsWith("options=")) {
+                lastOptionsIndex = i;
+            }
+        }
+        if (lastOptionsIndex == -1) {
+            config.addDataSourceProperty("options", "-c statement_timeout=" + statementTimeoutMs);
+            return rawAttributes;
+        }
+        String segment = segments[lastOptionsIndex];
+        String rawValue = segment.equals("options") ? "" : segment.substring("options=".length());
+        String decodedValue;
+        try {
+            decodedValue = URLDecoder.decode(rawValue, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            decodedValue = rawValue;
+        }
+        if (STATEMENT_TIMEOUT_OPTION.matcher(decodedValue).find()) {
+            return rawAttributes;
+        }
+        String mergedValue = (rawValue.isEmpty() ? "" : rawValue + "%20")
+                + "-c%20statement_timeout%3D" + statementTimeoutMs;
+        segments[lastOptionsIndex] = "options=" + mergedValue;
+        return String.join("&", segments);
     }
 
     private static int getTimeToWaitToInit(Start start) {

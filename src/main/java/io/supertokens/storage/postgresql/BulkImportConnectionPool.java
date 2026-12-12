@@ -69,7 +69,7 @@ public class BulkImportConnectionPool implements BulkImportProxyStoragePool {
         }
         PostgreSQLConfig userConfig = Config.getConfig(owner);
         HikariConfig config = ConnectionPool.newHikariConfig(userConfig,
-                userConfig.getMetricPoolName() + ":bulk-import");
+                userConfig.getMetricPoolName() + "-bulk-import");
         config.setMaximumPoolSize(maxConnections);
         config.setMinimumIdle(0);
         config.setIdleTimeout(IDLE_TIMEOUT_MS);

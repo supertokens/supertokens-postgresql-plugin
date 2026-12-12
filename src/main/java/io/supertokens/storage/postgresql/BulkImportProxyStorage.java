@@ -80,7 +80,7 @@ public class BulkImportProxyStorage extends Start implements BulkImportProxySQLS
         if (base == null) {
             return null;
         }
-        return base.withPoolName(base.poolName() + ":bulk-import");
+        return base.withPoolName(base.poolName() + "-bulk-import");
     }
 
     @Override

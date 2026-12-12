@@ -23,14 +23,24 @@ import io.supertokens.pluginInterface.exceptions.InvalidConfigException;
 import io.supertokens.storage.postgresql.config.PostgreSQLConfig;
 import io.supertokens.storage.postgresql.utils.ConfigMapper;
 import org.junit.Test;
+import org.postgresql.Driver;
 
+import javax.management.ObjectName;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.Map;
 import java.util.Properties;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Inspects the {@link HikariConfig} that the package-private {@link ConnectionPool#newHikariConfig} builds:
@@ -124,16 +134,64 @@ public class ConnectionPoolConfigUnitTest {
     }
 
     @Test
-    public void testStatementTimeoutSkippedWhenUriAttributesAlreadyDefineOptions() throws Exception {
-        JsonObject overrides = new JsonObject();
-        overrides.addProperty("postgresql_statement_timeout_ms", 5000);
-        overrides.addProperty("postgresql_connection_attributes",
-                "options=-c statement_timeout=9999&application_name=other");
-        HikariConfig config = build(validatedConfig(overrides));
+    public void testStatementTimeoutSkippedWhenUriOptionsAlreadySetStatementTimeout() throws Exception {
+        for (String existingOption : new String[]{
+                "options=-c statement_timeout=9999&application_name=other",
+                "options=-c%20statement_timeout%3D9999&application_name=other",
+                "options=--statement-timeout%3D9999",
+                "options=-cstatement_timeout%3D9999"
+        }) {
+            JsonObject overrides = new JsonObject();
+            overrides.addProperty("postgresql_statement_timeout_ms", 5000);
+            overrides.addProperty("postgresql_connection_attributes", existingOption);
+            HikariConfig config = build(validatedConfig(overrides));
 
-        // the URI attributes override dataSourceProperties in pgjdbc, so Hikari must not add a
-        // conflicting "options" property
-        assertFalse(props(config).containsKey("options"));
+            assertFalse(props(config).containsKey("options"));
+            Properties resolved = Driver.parseURL(config.getJdbcUrl(), props(config));
+            assertNotNull(resolved);
+            assertFalse("URI statement_timeout must not be overwritten: " + resolved.getProperty("options"),
+                    resolved.getProperty("options").contains("5000"));
+            assertTrue("URI statement_timeout must be preserved: " + resolved.getProperty("options"),
+                    resolved.getProperty("options").contains("9999"));
+        }
+    }
+
+    @Test
+    public void testStatementTimeoutMergedIntoUnrelatedUriOptions() throws Exception {
+        JsonObject encodedAttrs = new JsonObject();
+        encodedAttrs.addProperty("postgresql_statement_timeout_ms", 5000);
+        encodedAttrs.addProperty("postgresql_connection_attributes",
+                "sslmode=require&options=-c%20timezone%3DUTC");
+        HikariConfig encodedConfig = build(validatedConfig(encodedAttrs));
+        Properties encodedResolved = Driver.parseURL(encodedConfig.getJdbcUrl(), props(encodedConfig));
+        assertNotNull(encodedResolved);
+        assertEquals("-c timezone=UTC -c statement_timeout=5000", encodedResolved.getProperty("options"));
+        assertEquals("require", encodedResolved.getProperty("sslmode"));
+
+        JsonObject viaUri = new JsonObject();
+        viaUri.addProperty("postgresql_statement_timeout_ms", 5000);
+        viaUri.addProperty("postgresql_connection_uri",
+                "postgresql://root@localhost:5432/supertokens?options=-c%20timezone%3DUTC");
+        HikariConfig uriConfig = build(validatedConfig(viaUri));
+        Properties uriResolved = Driver.parseURL(uriConfig.getJdbcUrl(), props(uriConfig));
+        assertNotNull(uriResolved);
+        assertEquals("-c timezone=UTC -c statement_timeout=5000", uriResolved.getProperty("options"));
+
+        JsonObject neonOptions = new JsonObject();
+        neonOptions.addProperty("postgresql_statement_timeout_ms", 5000);
+        neonOptions.addProperty("postgresql_connection_attributes", "options=endpoint%3Dep-cool-123");
+        HikariConfig neonConfig = build(validatedConfig(neonOptions));
+        Properties neonResolved = Driver.parseURL(neonConfig.getJdbcUrl(), props(neonConfig));
+        assertNotNull(neonResolved);
+        assertEquals("endpoint=ep-cool-123 -c statement_timeout=5000", neonResolved.getProperty("options"));
+
+        JsonObject emptyOptions = new JsonObject();
+        emptyOptions.addProperty("postgresql_statement_timeout_ms", 5000);
+        emptyOptions.addProperty("postgresql_connection_attributes", "options=");
+        HikariConfig emptyConfig = build(validatedConfig(emptyOptions));
+        Properties emptyResolved = Driver.parseURL(emptyConfig.getJdbcUrl(), props(emptyConfig));
+        assertNotNull(emptyResolved);
+        assertEquals("-c statement_timeout=5000", emptyResolved.getProperty("options"));
     }
 
     @Test
@@ -145,7 +203,9 @@ public class ConnectionPoolConfigUnitTest {
         overrides.addProperty("postgresql_rewrite_batched_inserts", false);
         overrides.addProperty("postgresql_application_name", "supertokens-staging");
         overrides.addProperty("postgresql_register_jmx_mbeans", true);
-        HikariConfig config = build(validatedConfig(overrides));
+        PostgreSQLConfig userConfig = validatedConfig(overrides);
+        HikariConfig config = build(userConfig);
+        config.validate();
 
         Properties props = props(config);
         assertEquals("0", props.getProperty("prepareThreshold"));
@@ -157,9 +217,78 @@ public class ConnectionPoolConfigUnitTest {
     }
 
     @Test
+    public void testJmxEnabledValidatesForMainBulkImportAndSpecialNames() throws Exception {
+        JsonObject overrides = new JsonObject();
+        overrides.addProperty("postgresql_register_jmx_mbeans", true);
+        overrides.addProperty("postgresql_database_name", "my:db,name=1*?");
+        overrides.addProperty("postgresql_table_schema", "sch:ema,2");
+        PostgreSQLConfig userConfig = validatedConfig(overrides);
+
+        HikariConfig mainConfig = build(userConfig);
+        mainConfig.validate();
+        HikariConfig bulkConfig = ConnectionPool.newHikariConfig(userConfig,
+                userConfig.getMetricPoolName() + "-bulk-import");
+        bulkConfig.validate();
+
+        for (String poolName : new String[]{mainConfig.getPoolName(), bulkConfig.getPoolName()}) {
+            assertFalse("JMX poolName must not contain ':' : " + poolName, poolName.contains(":"));
+            new ObjectName("com.zaxxer.hikari:type=Pool (" + poolName + ")");
+            new ObjectName("com.zaxxer.hikari:type=Pool,name=" + poolName);
+        }
+    }
+
+    @Test
     public void testPoolNameIsPassedThrough() throws Exception {
         PostgreSQLConfig userConfig = validatedConfig(null);
-        HikariConfig config = ConnectionPool.newHikariConfig(userConfig, "pg:supertokens.public:abc12345");
-        assertEquals("pg:supertokens.public:abc12345", config.getPoolName());
+        HikariConfig config = ConnectionPool.newHikariConfig(userConfig, "pg-supertokens.public-abc12345");
+        assertEquals("pg-supertokens.public-abc12345", config.getPoolName());
+    }
+
+    @Test
+    public void testTransactionCleanupPreservesOriginalException() throws Exception {
+        Connection con = mock(Connection.class);
+        SQLException primary = new SQLException("statement timed out", "57014");
+        SQLException rollbackFailure = new SQLException("rollback on closed connection", "08006");
+        SQLException resetFailure = new SQLException("setAutoCommit on closed connection", "08006");
+        SQLException closeFailure = new SQLException("close on broken connection", "08006");
+
+        doThrow(rollbackFailure).when(con).rollback();
+        doThrow(resetFailure).when(con).setAutoCommit(true);
+        doThrow(closeFailure).when(con).close();
+
+        try {
+            Start.runTransactionOnConnection(null, con, txCon -> {
+                throw primary;
+            });
+            fail("Expected primary SQLException");
+        } catch (SQLException thrown) {
+            assertSame(primary, thrown);
+            Throwable[] suppressed = thrown.getSuppressed();
+            assertEquals(3, suppressed.length);
+            assertSame(rollbackFailure, suppressed[0]);
+            assertSame(resetFailure, suppressed[1]);
+            assertSame(closeFailure, suppressed[2]);
+        }
+        verify(con).close();
+    }
+
+    @Test
+    public void testTransactionCleanupPropagatesResetFailureAndStillCloses() throws Exception {
+        Connection con = mock(Connection.class);
+        SQLException resetFailure = new SQLException("setAutoCommit failed", "08006");
+        SQLException closeFailure = new SQLException("close failed", "08006");
+
+        doThrow(resetFailure).when(con).setAutoCommit(true);
+        doThrow(closeFailure).when(con).close();
+
+        try {
+            Start.runTransactionOnConnection(null, con, txCon -> "ok");
+            fail("Expected reset SQLException");
+        } catch (SQLException thrown) {
+            assertSame(resetFailure, thrown);
+            assertEquals(1, thrown.getSuppressed().length);
+            assertSame(closeFailure, thrown.getSuppressed()[0]);
+        }
+        verify(con).close();
     }
 }

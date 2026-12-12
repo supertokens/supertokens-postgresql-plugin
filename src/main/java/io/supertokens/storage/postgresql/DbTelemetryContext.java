@@ -69,7 +69,7 @@ final class DbTelemetryContext {
 
     /**
      * A copy of this context tagged with a different pool name. Used by {@link BulkImportProxyStorage} to
-     * suffix its pool name with {@code ":bulk-import"} so import queries are distinguishable from API
+     * suffix its pool name with {@code "-bulk-import"} so import queries are distinguishable from API
      * queries in every span and metric, without a second config lookup.
      */
     DbTelemetryContext withPoolName(String poolName) {

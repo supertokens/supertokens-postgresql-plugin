@@ -522,39 +522,68 @@ public class Start
 
     protected <T> T startTransactionHelper(TransactionLogic<T> logic)
             throws StorageQueryException, StorageTransactionLogicException, SQLException, TenantOrAppNotFoundException {
-        Connection con = null;
+        Connection con = ConnectionPool.getConnection(this);
+        return runTransactionOnConnection(this, con, logic);
+    }
+
+    static <T> T runTransactionOnConnection(Start start, Connection con, TransactionLogic<T> logic)
+            throws StorageQueryException, StorageTransactionLogicException, SQLException, TenantOrAppNotFoundException {
+        Throwable primary = null;
         try {
-            con = ConnectionPool.getConnection(this);
             con.setAutoCommit(false);
-            // Transactions run at READ COMMITTED, which pooled connections are already at, so there is
-            // nothing to read, set or reset around the transaction.
+            // Transactions run at READ COMMITTED, which pooled connections are already at (via Hikari's
+            // transactionIsolation setting), so there is nothing to read, set or reset around the transaction.
             // Mark this thread as holding a connection from this pool for the duration of the callback, so
             // that a nested same-pool borrow (a helper not threading `con`) is caught by ConnectionPool's
             // test-only guard against pool-exhausting call chains.
-            String guardKey = ConnectionPool.enterTransaction(this);
-            try (DbTelemetryContext.Scope ignored = DbTelemetryContext.bind(this.getDbTelemetryContext())) {
+            String guardKey = start != null ? ConnectionPool.enterTransaction(start) : null;
+            try (DbTelemetryContext.Scope ignored = DbTelemetryContext.bind(
+                    start != null ? start.getDbTelemetryContext() : null)) {
                 return logic.mainLogicAndCommit(new TransactionConnection(con));
             } finally {
                 ConnectionPool.exitTransaction(guardKey);
             }
-        } catch (Exception e) {
-            if (con != null) {
-                try {
-                    con.rollback();
-                } catch (SQLException rollbackFailure) {
-                    e.addSuppressed(rollbackFailure);
+        } catch (Throwable t) {
+            primary = t;
+            try {
+                con.rollback();
+            } catch (Throwable rollbackFailure) {
+                primary.addSuppressed(rollbackFailure);
+            }
+            throw t;
+        } finally {
+            Throwable cleanupFailure = null;
+            try {
+                con.setAutoCommit(true);
+            } catch (Throwable t) {
+                if (primary != null) {
+                    primary.addSuppressed(t);
+                } else {
+                    cleanupFailure = t;
                 }
             }
-            throw e;
-        } finally {
-            if (con != null) {
-                try {
-                    con.setAutoCommit(true);
-                } finally {
-                    // must run even if the reset above throws: a connection that is never closed is never
-                    // returned to the pool, permanently shrinking it
-                    con.close();
+            try {
+                // must run even if the reset above throws: a connection that is never closed is never
+                // returned to the pool, permanently shrinking it
+                con.close();
+            } catch (Throwable t) {
+                if (primary != null) {
+                    primary.addSuppressed(t);
+                } else if (cleanupFailure != null) {
+                    cleanupFailure.addSuppressed(t);
+                } else {
+                    cleanupFailure = t;
                 }
+            }
+            if (primary == null && cleanupFailure != null) {
+                if (cleanupFailure instanceof SQLException) {
+                    throw (SQLException) cleanupFailure;
+                } else if (cleanupFailure instanceof RuntimeException) {
+                    throw (RuntimeException) cleanupFailure;
+                } else if (cleanupFailure instanceof Error) {
+                    throw (Error) cleanupFailure;
+                }
+                throw new RuntimeException(cleanupFailure);
             }
         }
     }
