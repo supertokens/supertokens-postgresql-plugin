@@ -7,6 +7,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [10.3.3]
+
+- Implements the batched last-active rollup fold: at most a given number of users per transaction, in key order.
+
 ## [10.3.2]
 
 - Fixes SAML logins without a `state` failing on databases set up with `migration-scripts/v9.3.0.sql`, which
