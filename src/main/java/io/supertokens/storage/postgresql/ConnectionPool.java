@@ -21,6 +21,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.supertokens.pluginInterface.exceptions.DbInitException;
 import io.supertokens.pluginInterface.exceptions.StorageQueryException;
+import io.supertokens.pluginInterface.opentelemetry.OtelProvider;
 import io.supertokens.storage.postgresql.config.Config;
 import io.supertokens.storage.postgresql.config.PostgreSQLConfig;
 import io.supertokens.storage.postgresql.output.Logging;
@@ -78,6 +79,10 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
             config.setMinimumIdle(userConfig.getMinimumIdleConnections());
             config.setIdleTimeout(userConfig.getIdleConnectionTimeout());
         }
+        OtelProvider otelProvider = start.getOtelProvider();
+        if (otelProvider != null && !otelProvider.isExternalAgentActive()) {
+            config.setMetricsTrackerFactory(new HikariOtelMetricsTrackerFactory(otelProvider));
+        }
         try {
             hikariDataSource = new HikariDataSource(config);
         } catch (Exception e) {
@@ -86,7 +91,9 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
 
         try {
             try (Connection con = hikariDataSource.getConnection()) {
-                this.postConnectCallback.apply(con);
+                try (DbTelemetryContext.Scope ignored = DbTelemetryContext.bind(start.getDbTelemetryContext())) {
+                    this.postConnectCallback.apply(con);
+                }
             }
         } catch (StorageQueryException e) {
             // if an exception happens here, we want to set the hikariDataSource to null once again so that

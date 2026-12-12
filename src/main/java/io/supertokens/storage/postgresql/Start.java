@@ -80,8 +80,8 @@ import io.supertokens.pluginInterface.oauth.OAuthStorage;
 import io.supertokens.pluginInterface.oauth.exception.DuplicateOAuthLogoutChallengeException;
 import io.supertokens.pluginInterface.oauth.exception.OAuthClientNotFoundException;
 import io.supertokens.pluginInterface.oauth.sqlStorage.OAuthSQLStorage;
+import io.supertokens.pluginInterface.opentelemetry.DbSpan;
 import io.supertokens.pluginInterface.opentelemetry.OtelProvider;
-import io.supertokens.pluginInterface.opentelemetry.WithinOtelSpan;
 import io.supertokens.pluginInterface.passwordless.PasswordlessCode;
 import io.supertokens.pluginInterface.passwordless.PasswordlessDevice;
 import io.supertokens.pluginInterface.passwordless.PasswordlessImportUser;
@@ -141,7 +141,6 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.execute;
 
-@WithinOtelSpan
 public class Start
         implements SessionSQLStorage, EmailPasswordSQLStorage, EmailVerificationSQLStorage, ThirdPartySQLStorage,
         JWTRecipeSQLStorage, PasswordlessSQLStorage, UserMetadataSQLStorage, UserRolesSQLStorage, UserIdMappingStorage,
@@ -178,6 +177,10 @@ public class Start
     private Thread shutdownHook;
 
     private boolean isBaseTenant = false;
+
+    private volatile OtelProvider otelProvider = null;
+    private volatile PostgreSQLConfig cachedTelemetryContextConfig = null;
+    private volatile DbTelemetryContext cachedTelemetryContext = null;
 
     // Startup schema verification state (see verifySchema). A successful check is cached for the lifetime of
     // this instance. In strict mode (schema_check_strict_mode) a failed check sets schemaMismatchMessage and
@@ -261,6 +264,9 @@ public class Start
 
     @Override
     public void initFileLogging(String infoLogPath, String errorLogPath, OtelProvider otelProvider) {
+        if (this.otelProvider == null && otelProvider != null) {
+            this.otelProvider = otelProvider;
+        }
         if (Logging.isAlreadyInitialised(this)) {
             return;
         }
@@ -291,6 +297,36 @@ public class Start
         } finally {
             appenderLock.unlock();
         }
+    }
+
+    @Override
+    public void setOtelProvider(OtelProvider otelProvider) {
+        this.otelProvider = otelProvider;
+    }
+
+    OtelProvider getOtelProvider() {
+        return this.otelProvider;
+    }
+
+    DbTelemetryContext getDbTelemetryContext() {
+        OtelProvider provider = this.otelProvider;
+        if (provider == null) {
+            return null;
+        }
+        PostgreSQLConfig cfg;
+        try {
+            cfg = Config.getConfig(this);
+        } catch (IllegalStateException configNotLoadedYet) {
+            return null;
+        }
+        DbTelemetryContext ctx = this.cachedTelemetryContext;
+        if (ctx == null || this.cachedTelemetryContextConfig != cfg || ctx.otelProvider() != provider) {
+            ctx = new DbTelemetryContext(provider, cfg.getDatabaseName() + "." + cfg.getTableSchema(),
+                    cfg.getMetricPoolName());
+            this.cachedTelemetryContextConfig = cfg;
+            this.cachedTelemetryContext = ctx;
+        }
+        return ctx;
     }
 
     @Override
@@ -345,80 +381,143 @@ public class Start
     public <T> T startTransaction(TransactionLogic<T> logic)
             throws StorageTransactionLogicException, StorageQueryException {
         final int NUM_TRIES = 50;
+        final String isolationLevelName = "READ_COMMITTED";
+        DbTelemetryContext ctx = getDbTelemetryContext();
+        long txStartNanos = ctx != null ? System.nanoTime() : 0L;
+        DbSpan txSpan = ctx != null
+                ? ctx.otelProvider().startDbSpan("postgresql.transaction", "postgresql", ctx.dbNamespace(),
+                        "TRANSACTION", null, "Start.startTransaction", ctx.poolName(), true)
+                : null;
         int tries = 0;
-        while (true) {
-            tries++;
-            try {
-                return startTransactionHelper(logic);
-            } catch (SQLException | StorageQueryException | StorageTransactionLogicException |
-                     TenantOrAppNotFoundException e) {
-                Throwable actualException = e;
-                if (e instanceof StorageQueryException) {
-                    actualException = e.getCause();
-                } else if (e instanceof StorageTransactionLogicException) {
-                    actualException = ((StorageTransactionLogicException) e).actualException;
-                }
-                String exceptionMessage = actualException.getMessage();
-                if (exceptionMessage == null) {
-                    exceptionMessage = "";
-                }
-
-                // see: https://github.com/supertokens/supertokens-postgresql-plugin/pull/3
-
-                // We set this variable to the current (or cause) exception casted to
-                // PSQLException if we can safely cast it
-                PSQLException psqlException = actualException instanceof PSQLException ? (PSQLException) actualException
-                        : null;
-
-                // PSQL error class 40 is transaction rollback. See:
-                // https://www.postgresql.org/docs/12/errcodes-appendix.html
-                boolean isPSQLRollbackException = psqlException != null
-                        && psqlException.getServerErrorMessage() != null
-                        && psqlException.getServerErrorMessage().getSQLState().startsWith("40");
-
-                // We keep the old exception detection logic to ensure backwards compatibility.
-                // We could get here if the new logic hits a false negative,
-                // e.g., in case someone renamed constraints/tables
-                boolean isDeadlockException = actualException instanceof SQLTransactionRollbackException
-                        || actualException instanceof LockFailure
-                        || exceptionMessage.toLowerCase().contains("concurrent update")
-                        || exceptionMessage.toLowerCase().contains("concurrent delete")
-                        || exceptionMessage.toLowerCase().contains("the transaction might succeed if retried") ||
-
-                        // we have deadlock as well due to the DeadlockTest.java
-                        exceptionMessage.toLowerCase().contains("deadlock");
-
-                if ((isPSQLRollbackException || isDeadlockException) && tries < NUM_TRIES) {
-                    try {
-                        if(this instanceof BulkImportProxyStorage){
-                            throw new StorageTransactionLogicException(new BulkImportTransactionRolledBackException(e));
-                            // if the current instance is of BulkImportProxyStorage, that means we are doing a bulk import
-                            // which uses nested transactions. With MySQL this retry logic doesn't going to work, we have
-                            // to retry the whole "big" transaction, not just the innermost, current one.
-                            // @see BulkImportTransactionRolledBackException for more explanation.
-                        }
-                        Thread.sleep((long) (10 + (250 + Math.min(Math.pow(2, tries), 3000)) * Math.random()));
-                    } catch (InterruptedException ignored) {
+        try {
+            if (txSpan != null) {
+                txSpan.setAttribute("db.transaction.isolation", isolationLevelName);
+            }
+            while (true) {
+                tries++;
+                try {
+                    T result = startTransactionHelper(logic);
+                    if (txSpan != null) {
+                        txSpan.setAttribute("db.transaction.attempts", tries);
+                        ctx.otelProvider().recordDbTransaction("postgresql", ctx.poolName(), isolationLevelName,
+                                "committed", tries, (System.nanoTime() - txStartNanos) / 1_000_000_000.0);
                     }
-                    ProcessState.getInstance(this).addState(ProcessState.PROCESS_STATE.DEADLOCK_FOUND, e);
-                    // this because deadlocks are not necessarily a result of faulty logic. They can
-                    // happen
-                    continue;
-                }
+                    return result;
+                } catch (SQLException | StorageQueryException | StorageTransactionLogicException |
+                         TenantOrAppNotFoundException e) {
+                    Throwable actualException = e;
+                    if (e instanceof StorageQueryException) {
+                        actualException = e.getCause();
+                    } else if (e instanceof StorageTransactionLogicException) {
+                        actualException = ((StorageTransactionLogicException) e).actualException;
+                    }
+                    String exceptionMessage = actualException != null ? actualException.getMessage() : null;
+                    if (exceptionMessage == null) {
+                        exceptionMessage = "";
+                    }
 
-                if ((isPSQLRollbackException || isDeadlockException) && tries == NUM_TRIES) {
-                    ProcessState.getInstance(this).addState(ProcessState.PROCESS_STATE.DEADLOCK_NOT_RESOLVED, e);
+                    // see: https://github.com/supertokens/supertokens-postgresql-plugin/pull/3
+
+                    // We set this variable to the current (or cause) exception casted to
+                    // PSQLException if we can safely cast it
+                    PSQLException psqlException = actualException instanceof PSQLException ? (PSQLException) actualException
+                            : null;
+
+                    String sqlState = actualException instanceof SQLException
+                            ? ((SQLException) actualException).getSQLState()
+                            : null;
+
+                    // PSQL error class 40 is transaction rollback. See:
+                    // https://www.postgresql.org/docs/12/errcodes-appendix.html
+                    boolean isPSQLRollbackException = psqlException != null
+                            && psqlException.getServerErrorMessage() != null
+                            && psqlException.getServerErrorMessage().getSQLState().startsWith("40");
+
+                    // We keep the old exception detection logic to ensure backwards compatibility.
+                    // We could get here if the new logic hits a false negative,
+                    // e.g., in case someone renamed constraints/tables
+                    boolean isDeadlockException = actualException instanceof SQLTransactionRollbackException
+                            || actualException instanceof LockFailure
+                            || exceptionMessage.toLowerCase().contains("concurrent update")
+                            || exceptionMessage.toLowerCase().contains("concurrent delete")
+                            || exceptionMessage.toLowerCase().contains("the transaction might succeed if retried") ||
+
+                            // we have deadlock as well due to the DeadlockTest.java
+                            exceptionMessage.toLowerCase().contains("deadlock");
+
+                    if ((isPSQLRollbackException || isDeadlockException) && tries < NUM_TRIES) {
+                        if (this instanceof BulkImportProxyStorage) {
+                            if (txSpan != null) {
+                                txSpan.setAttribute("db.transaction.attempts", tries);
+                                txSpan.recordError(sqlState, actualException);
+                                ctx.otelProvider().recordDbTransaction("postgresql", ctx.poolName(),
+                                        isolationLevelName, "rolled_back", tries,
+                                        (System.nanoTime() - txStartNanos) / 1_000_000_000.0);
+                            }
+                            // BulkImportProxyStorage uses nested transactions; retry the outer import transaction
+                            // rather than the innermost one (see BulkImportTransactionRolledBackException).
+                            throw new StorageTransactionLogicException(new BulkImportTransactionRolledBackException(e));
+                        }
+                        if (txSpan != null) {
+                            ctx.otelProvider().recordDbTransactionRetry("postgresql", ctx.poolName(),
+                                    retryReason(actualException, sqlState, exceptionMessage));
+                        }
+                        try {
+                            Thread.sleep((long) (10 + (250 + Math.min(Math.pow(2, tries), 3000)) * Math.random()));
+                        } catch (InterruptedException ignored) {
+                        }
+                        ProcessState.getInstance(this).addState(ProcessState.PROCESS_STATE.DEADLOCK_FOUND, e);
+                        // this because deadlocks are not necessarily a result of faulty logic. They can
+                        // happen
+                        continue;
+                    }
+
+                    if ((isPSQLRollbackException || isDeadlockException) && tries == NUM_TRIES) {
+                        ProcessState.getInstance(this).addState(ProcessState.PROCESS_STATE.DEADLOCK_NOT_RESOLVED, e);
+                    }
+                    if (txSpan != null) {
+                        txSpan.setAttribute("db.transaction.attempts", tries);
+                        txSpan.recordError(sqlState, actualException);
+                        ctx.otelProvider().recordDbTransaction("postgresql", ctx.poolName(), isolationLevelName,
+                                "rolled_back", tries, (System.nanoTime() - txStartNanos) / 1_000_000_000.0);
+                    }
+                    if (e instanceof StorageQueryException) {
+                        throw (StorageQueryException) e;
+                    } else if (e instanceof StorageTransactionLogicException) {
+                        throw (StorageTransactionLogicException) e;
+                    } else if  (e instanceof TenantOrAppNotFoundException) {
+                        throw new StorageTransactionLogicException(e);
+                    }
+                    throw new StorageQueryException(e);
+                } catch (RuntimeException | Error e) {
+                    if (txSpan != null) {
+                        txSpan.setAttribute("db.transaction.attempts", tries);
+                        txSpan.recordError(null, e);
+                        ctx.otelProvider().recordDbTransaction("postgresql", ctx.poolName(), isolationLevelName,
+                                "rolled_back", tries, (System.nanoTime() - txStartNanos) / 1_000_000_000.0);
+                    }
+                    throw e;
                 }
-                if (e instanceof StorageQueryException) {
-                    throw (StorageQueryException) e;
-                } else if (e instanceof StorageTransactionLogicException) {
-                    throw (StorageTransactionLogicException) e;
-                } else if  (e instanceof TenantOrAppNotFoundException) {
-                    throw new StorageTransactionLogicException(e);
-                }
-                throw new StorageQueryException(e);
+            }
+        } finally {
+            if (txSpan != null) {
+                txSpan.close();
             }
         }
+    }
+
+    private static String retryReason(Throwable actualException, String sqlState, String exceptionMessage) {
+        if (actualException instanceof LockFailure) {
+            return "advisory_lock_contention";
+        }
+        String message = exceptionMessage == null ? "" : exceptionMessage.toLowerCase();
+        if ("40P01".equals(sqlState) || message.contains("deadlock")) {
+            return "deadlock";
+        }
+        if ("40001".equals(sqlState)) {
+            return "serialization_failure";
+        }
+        return "transaction_rollback";
     }
 
     protected <T> T startTransactionHelper(TransactionLogic<T> logic)
@@ -427,13 +526,13 @@ public class Start
         try {
             con = ConnectionPool.getConnection(this);
             con.setAutoCommit(false);
-            // Transactions run at READ COMMITTED, which pooled connections are already at (the pool's
-            // connectionInitSql), so there is nothing to read, set or reset around the transaction.
+            // Transactions run at READ COMMITTED, which pooled connections are already at, so there is
+            // nothing to read, set or reset around the transaction.
             // Mark this thread as holding a connection from this pool for the duration of the callback, so
             // that a nested same-pool borrow (a helper not threading `con`) is caught by ConnectionPool's
             // test-only guard against pool-exhausting call chains.
             String guardKey = ConnectionPool.enterTransaction(this);
-            try {
+            try (DbTelemetryContext.Scope ignored = DbTelemetryContext.bind(this.getDbTelemetryContext())) {
                 return logic.mainLogicAndCommit(new TransactionConnection(con));
             } finally {
                 ConnectionPool.exitTransaction(guardKey);

@@ -22,6 +22,7 @@ import io.supertokens.pluginInterface.bulkimport.sqlStorage.BulkImportProxySQLSt
 import io.supertokens.pluginInterface.bulkimport.sqlStorage.BulkImportProxyStoragePool;
 import io.supertokens.pluginInterface.exceptions.DbInitException;
 import io.supertokens.pluginInterface.exceptions.StorageQueryException;
+import io.supertokens.pluginInterface.opentelemetry.OtelProvider;
 import io.supertokens.storage.postgresql.config.Config;
 import io.supertokens.storage.postgresql.config.PostgreSQLConfig;
 import io.supertokens.storage.postgresql.output.Logging;
@@ -73,6 +74,10 @@ public class BulkImportConnectionPool implements BulkImportProxyStoragePool {
         config.setMinimumIdle(0);
         config.setIdleTimeout(IDLE_TIMEOUT_MS);
         config.addDataSourceProperty("ApplicationName", APPLICATION_NAME);
+        OtelProvider otelProvider = owner.getOtelProvider();
+        if (otelProvider != null && !otelProvider.isExternalAgentActive()) {
+            config.setMetricsTrackerFactory(new HikariOtelMetricsTrackerFactory(otelProvider));
+        }
         try {
             Logging.info(owner, "Opening bulk import connection pool (max " + maxConnections + " connections).",
                     false);
@@ -86,6 +91,7 @@ public class BulkImportConnectionPool implements BulkImportProxyStoragePool {
     public synchronized BulkImportProxySQLStorage createProxyStorage() throws StorageQueryException {
         assertOpen();
         BulkImportProxyStorage proxy = new BulkImportProxyStorage(this);
+        proxy.setOtelProvider(owner.getOtelProvider());
         proxy.constructor(owner.getProcessId(), Start.silent, Start.isTesting);
         Config.shareConfig(owner, proxy);
         proxyStorages.add(proxy);
