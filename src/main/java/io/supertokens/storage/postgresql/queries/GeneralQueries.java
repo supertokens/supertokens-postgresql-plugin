@@ -86,6 +86,7 @@ import static io.supertokens.storage.postgresql.queries.SessionQueries.getQueryT
 import static io.supertokens.storage.postgresql.queries.UserMetadataQueries.getQueryToCreateAppIdIndexForUserMetadataTable;
 import static io.supertokens.storage.postgresql.queries.UserMetadataQueries.getQueryToCreateUserMetadataTable;
 import io.supertokens.storage.postgresql.utils.Utils;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 
 public class GeneralQueries {
 
@@ -1364,30 +1365,31 @@ public class GeneralQueries {
         });
     }
 
+    /**
+     * Converts a recipe-id filter into the {@code String[]} bound to a {@code recipe_id = ANY(?)} parameter
+     * (element type {@code VARCHAR}, so {@code bpchar} columns still resolve to an Index Scan).
+     */
+    private static String[] recipeIdArray(RECIPE_ID[] recipeIds) {
+        String[] result = new String[recipeIds.length];
+        for (int i = 0; i < recipeIds.length; i++) {
+            result[i] = recipeIds[i].toString();
+        }
+        return result;
+    }
+
     private static long getUsersCountByRecipe_new(Start start, AppIdentifier appIdentifier,
                                                   RECIPE_ID[] includeRecipeIds)
             throws SQLException, StorageQueryException {
-        StringBuilder QUERY = new StringBuilder(
-                "SELECT COUNT(*) AS total FROM (");
-        QUERY.append("SELECT primary_or_recipe_user_id FROM " + getConfig(start).getAppIdToUserIdTable());
-        QUERY.append(" WHERE app_id = ?");
-        QUERY.append(" AND recipe_id IN (");
-        for (int i = 0; i < includeRecipeIds.length; i++) {
-            QUERY.append("?");
-            if (i != includeRecipeIds.length - 1) {
-                // not the last element
-                QUERY.append(",");
-            }
-        }
-        QUERY.append(")");
-        QUERY.append(" GROUP BY primary_or_recipe_user_id) AS uniq_users");
+        // Callers only reach this with a non-empty includeRecipeIds (see getUsersCount_new).
+        String QUERY = "SELECT COUNT(*) AS total FROM ("
+                + "SELECT primary_or_recipe_user_id FROM " + getConfig(start).getAppIdToUserIdTable()
+                + " WHERE app_id = ?"
+                + " AND recipe_id = ANY(?)"
+                + " GROUP BY primary_or_recipe_user_id) AS uniq_users";
 
-        return execute(start, QUERY.toString(), pst -> {
+        return execute(start, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for (int i = 0; i < includeRecipeIds.length; i++) {
-                // i+2 cause this starts with 1 and not 0, and 1 is appId
-                pst.setString(i + 2, includeRecipeIds[i].toString());
-            }
+            setStringArray(pst, 2, recipeIdArray(includeRecipeIds));
         }, result -> {
             if (result.next()) {
                 return result.getLong("total");
@@ -1403,25 +1405,14 @@ public class GeneralQueries {
         QUERY.append("SELECT primary_or_recipe_user_id FROM " + getConfig(start).getUsersTable());
         QUERY.append(" WHERE app_id = ?");
         if (includeRecipeIds != null && includeRecipeIds.length > 0) {
-            QUERY.append(" AND recipe_id IN (");
-            for (int i = 0; i < includeRecipeIds.length; i++) {
-                QUERY.append("?");
-                if (i != includeRecipeIds.length - 1) {
-                    // not the last element
-                    QUERY.append(",");
-                }
-            }
-            QUERY.append(")");
+            QUERY.append(" AND recipe_id = ANY(?)");
         }
         QUERY.append(" GROUP BY primary_or_recipe_user_id) AS uniq_users");
 
         return execute(start, QUERY.toString(), pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            if (includeRecipeIds != null) {
-                for (int i = 0; i < includeRecipeIds.length; i++) {
-                    // i+2 cause this starts with 1 and not 0, and 1 is appId
-                    pst.setString(i + 2, includeRecipeIds[i].toString());
-                }
+            if (includeRecipeIds != null && includeRecipeIds.length > 0) {
+                setStringArray(pst, 2, recipeIdArray(includeRecipeIds));
             }
         }, result -> {
             if (result.next()) {
@@ -1566,30 +1557,18 @@ public class GeneralQueries {
     private static long getUsersCountByRecipe_new(Start start, TenantIdentifier tenantIdentifier,
                                                   RECIPE_ID[] includeRecipeIds)
             throws SQLException, StorageQueryException {
-        StringBuilder QUERY = new StringBuilder(
-                "SELECT COUNT(*) AS total FROM (");
-        QUERY.append("SELECT auid.primary_or_recipe_user_id FROM " + getConfig(start).getRecipeUserTenantsTable() + " rut");
-        QUERY.append(" JOIN " + getConfig(start).getAppIdToUserIdTable() + " auid ON rut.app_id = auid.app_id AND rut.recipe_user_id = auid.user_id");
-        QUERY.append(" WHERE rut.app_id = ? AND rut.tenant_id = ?");
-        QUERY.append(" AND rut.recipe_id IN (");
-        for (int i = 0; i < includeRecipeIds.length; i++) {
-            QUERY.append("?");
-            if (i != includeRecipeIds.length - 1) {
-                // not the last element
-                QUERY.append(",");
-            }
-        }
-        QUERY.append(")");
+        // Callers only reach this with a non-empty includeRecipeIds (see getUsersCount).
+        String QUERY = "SELECT COUNT(*) AS total FROM ("
+                + "SELECT auid.primary_or_recipe_user_id FROM " + getConfig(start).getRecipeUserTenantsTable() + " rut"
+                + " JOIN " + getConfig(start).getAppIdToUserIdTable() + " auid ON rut.app_id = auid.app_id AND rut.recipe_user_id = auid.user_id"
+                + " WHERE rut.app_id = ? AND rut.tenant_id = ?"
+                + " AND rut.recipe_id = ANY(?)"
+                + " GROUP BY auid.primary_or_recipe_user_id) AS uniq_users";
 
-        QUERY.append(" GROUP BY auid.primary_or_recipe_user_id) AS uniq_users");
-
-        return execute(start, QUERY.toString(), pst -> {
+        return execute(start, QUERY, pst -> {
             pst.setString(1, tenantIdentifier.getAppId());
             pst.setString(2, tenantIdentifier.getTenantId());
-            for (int i = 0; i < includeRecipeIds.length; i++) {
-                // i+3 cause this starts with 1 and not 0, and 1 is appId, 2 is tenantId
-                pst.setString(i + 3, includeRecipeIds[i].toString());
-            }
+            setStringArray(pst, 3, recipeIdArray(includeRecipeIds));
         }, result -> {
             if (result.next()) {
                 return result.getLong("total");
@@ -1605,15 +1584,7 @@ public class GeneralQueries {
         QUERY.append("SELECT primary_or_recipe_user_id FROM " + getConfig(start).getUsersTable());
         QUERY.append(" WHERE app_id = ? AND tenant_id = ?");
         if (includeRecipeIds != null && includeRecipeIds.length > 0) {
-            QUERY.append(" AND recipe_id IN (");
-            for (int i = 0; i < includeRecipeIds.length; i++) {
-                QUERY.append("?");
-                if (i != includeRecipeIds.length - 1) {
-                    // not the last element
-                    QUERY.append(",");
-                }
-            }
-            QUERY.append(")");
+            QUERY.append(" AND recipe_id = ANY(?)");
         }
 
         QUERY.append(" GROUP BY primary_or_recipe_user_id) AS uniq_users");
@@ -1621,11 +1592,8 @@ public class GeneralQueries {
         return execute(start, QUERY.toString(), pst -> {
             pst.setString(1, tenantIdentifier.getAppId());
             pst.setString(2, tenantIdentifier.getTenantId());
-            if (includeRecipeIds != null) {
-                for (int i = 0; i < includeRecipeIds.length; i++) {
-                    // i+3 cause this starts with 1 and not 0, and 1 is appId, 2 is tenantId
-                    pst.setString(i + 3, includeRecipeIds[i].toString());
-                }
+            if (includeRecipeIds != null && includeRecipeIds.length > 0) {
+                setStringArray(pst, 3, recipeIdArray(includeRecipeIds));
             }
         }, result -> {
             if (result.next()) {
@@ -1825,12 +1793,10 @@ public class GeneralQueries {
             return new ArrayList<>();
         }
         String QUERY = "SELECT user_id FROM " + getConfig(start).getAppIdToUserIdTable()
-                + " WHERE app_id = ? AND user_id IN ("+ Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +")";
+                + " WHERE app_id = ? AND user_id = ANY(?)";
         return execute(start, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for(int i = 0; i<userIds.size(); i++) {
-                pst.setString(2 + i, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
         }, result -> {
             List<String> foundUserIds = new ArrayList<>();
             while(result.next()){
@@ -2032,23 +1998,10 @@ public class GeneralQueries {
             }
 
         } else {
-            StringBuilder RECIPE_ID_CONDITION = new StringBuilder();
-            if (includeRecipeIds != null && includeRecipeIds.length > 0) {
-                RECIPE_ID_CONDITION.append("auid.recipe_id IN (");
-                for (int i = 0; i < includeRecipeIds.length; i++) {
-                    RECIPE_ID_CONDITION.append("?");
-                    if (i != includeRecipeIds.length - 1) {
-                        RECIPE_ID_CONDITION.append(",");
-                    }
-                }
-                RECIPE_ID_CONDITION.append(")");
-            }
+            final boolean hasRecipeIdFilter = includeRecipeIds != null && includeRecipeIds.length > 0;
+            final String recipeIdConditionPrefix = hasRecipeIdFilter ? "auid.recipe_id = ANY(?) AND" : "";
 
             if (timeJoined != null && userId != null) {
-                String recipeIdCondition = RECIPE_ID_CONDITION.toString();
-                if (!recipeIdCondition.equals("")) {
-                    recipeIdCondition = recipeIdCondition + " AND";
-                }
                 String timeJoinedOrderSymbol = timeJoinedOrder.equals("ASC") ? ">" : "<";
                 // Streaming DISTINCT + EXISTS rewrite of the previous GROUP BY/MIN + HAVING form.
                 // Equivalent under invariant I6: every row of a linked group shares the same
@@ -2070,7 +2023,7 @@ public class GeneralQueries {
                 String QUERY = "SELECT DISTINCT auid.primary_or_recipe_user_id,"
                         + " auid.primary_or_recipe_user_time_joined"
                         + " FROM " + getConfig(start).getAppIdToUserIdTable() + " auid"
-                        + " WHERE " + recipeIdCondition
+                        + " WHERE " + recipeIdConditionPrefix
                         + " auid.app_id = ?"
                         + " AND (auid.primary_or_recipe_user_time_joined " + timeJoinedOrderSymbol
                         + " ? OR (auid.primary_or_recipe_user_time_joined = ?"
@@ -2082,12 +2035,10 @@ public class GeneralQueries {
                         + " ORDER BY auid.primary_or_recipe_user_time_joined " + timeJoinedOrder
                         + ", auid.primary_or_recipe_user_id DESC LIMIT ?";
                 usersFromQuery = execute(start, QUERY, pst -> {
-                    if (includeRecipeIds != null) {
-                        for (int i = 0; i < includeRecipeIds.length; i++) {
-                            pst.setString(i + 1, includeRecipeIds[i].toString());
-                        }
+                    if (hasRecipeIdFilter) {
+                        setStringArray(pst, 1, recipeIdArray(includeRecipeIds));
                     }
-                    int baseIndex = includeRecipeIds == null ? 0 : includeRecipeIds.length;
+                    int baseIndex = hasRecipeIdFilter ? 1 : 0;
                     pst.setString(baseIndex + 1, tenantIdentifier.getAppId());
                     pst.setLong(baseIndex + 2, timeJoined);
                     pst.setLong(baseIndex + 3, timeJoined);
@@ -2103,7 +2054,6 @@ public class GeneralQueries {
                     return temp;
                 });
             } else {
-                String recipeIdCondition = RECIPE_ID_CONDITION.toString();
                 // Streaming DISTINCT + EXISTS rewrite of the previous GROUP BY/MIN form. Equivalent
                 // under invariant I6 (see the cursor branch above for the full justification): the
                 // group-constant primary_or_recipe_user_time_joined makes DISTINCT (id, time) yield
@@ -2112,23 +2062,18 @@ public class GeneralQueries {
                 String QUERY = "SELECT DISTINCT auid.primary_or_recipe_user_id,"
                         + " auid.primary_or_recipe_user_time_joined"
                         + " FROM " + getConfig(start).getAppIdToUserIdTable() + " auid"
-                        + " WHERE ";
-                if (!recipeIdCondition.equals("")) {
-                    QUERY += recipeIdCondition + " AND";
-                }
-                QUERY += " auid.app_id = ?"
+                        + " WHERE " + recipeIdConditionPrefix
+                        + " auid.app_id = ?"
                         + " AND EXISTS (SELECT 1 FROM " + getConfig(start).getRecipeUserTenantsTable() + " rut"
                         + " WHERE rut.app_id = auid.app_id AND rut.recipe_user_id = auid.user_id"
                         + " AND rut.tenant_id = ?)"
                         + " ORDER BY auid.primary_or_recipe_user_time_joined " + timeJoinedOrder
                         + ", auid.primary_or_recipe_user_id DESC LIMIT ?";
                 usersFromQuery = execute(start, QUERY, pst -> {
-                    if (includeRecipeIds != null) {
-                        for (int i = 0; i < includeRecipeIds.length; i++) {
-                            pst.setString(i + 1, includeRecipeIds[i].toString());
-                        }
+                    if (hasRecipeIdFilter) {
+                        setStringArray(pst, 1, recipeIdArray(includeRecipeIds));
                     }
-                    int baseIndex = includeRecipeIds == null ? 0 : includeRecipeIds.length;
+                    int baseIndex = hasRecipeIdFilter ? 1 : 0;
                     pst.setString(baseIndex + 1, tenantIdentifier.getAppId());
                     pst.setString(baseIndex + 2, tenantIdentifier.getTenantId());
                     pst.setInt(baseIndex + 3, limit);
@@ -2368,25 +2313,10 @@ public class GeneralQueries {
             }
 
         } else {
-            StringBuilder RECIPE_ID_CONDITION = new StringBuilder();
-            if (includeRecipeIds != null && includeRecipeIds.length > 0) {
-                RECIPE_ID_CONDITION.append("recipe_id IN (");
-                for (int i = 0; i < includeRecipeIds.length; i++) {
-
-                    RECIPE_ID_CONDITION.append("?");
-                    if (i != includeRecipeIds.length - 1) {
-                        // not the last element
-                        RECIPE_ID_CONDITION.append(",");
-                    }
-                }
-                RECIPE_ID_CONDITION.append(")");
-            }
+            final boolean hasRecipeIdFilter = includeRecipeIds != null && includeRecipeIds.length > 0;
+            final String recipeIdConditionPrefix = hasRecipeIdFilter ? "recipe_id = ANY(?) AND" : "";
 
             if (timeJoined != null && userId != null) {
-                String recipeIdCondition = RECIPE_ID_CONDITION.toString();
-                if (!recipeIdCondition.equals("")) {
-                    recipeIdCondition = recipeIdCondition + " AND";
-                }
                 String timeJoinedOrderSymbol = timeJoinedOrder.equals("ASC") ? ">" : "<";
                 // Redundant sargable bound on the leading sort column so the OR keyset predicate
                 // becomes an index seek instead of a from-the-top filter on deep pages (same
@@ -2394,7 +2324,7 @@ public class GeneralQueries {
                 // and cursor tokens are unchanged.
                 String QUERY = "SELECT DISTINCT primary_or_recipe_user_id, primary_or_recipe_user_time_joined FROM " +
                         getConfig(start).getUsersTable() + " WHERE "
-                        + recipeIdCondition + " (primary_or_recipe_user_time_joined " + timeJoinedOrderSymbol
+                        + recipeIdConditionPrefix + " (primary_or_recipe_user_time_joined " + timeJoinedOrderSymbol
                         +
                         " ? OR (primary_or_recipe_user_time_joined = ? AND primary_or_recipe_user_id <= ?)) AND " +
                         "primary_or_recipe_user_time_joined " + timeJoinedOrderSymbol + "= ? AND " +
@@ -2402,13 +2332,10 @@ public class GeneralQueries {
                         + " ORDER BY primary_or_recipe_user_time_joined " + timeJoinedOrder
                         + ", primary_or_recipe_user_id DESC LIMIT ?";
                 usersFromQuery = execute(start, QUERY, pst -> {
-                    if (includeRecipeIds != null) {
-                        for (int i = 0; i < includeRecipeIds.length; i++) {
-                            // i+1 cause this starts with 1 and not 0
-                            pst.setString(i + 1, includeRecipeIds[i].toString());
-                        }
+                    if (hasRecipeIdFilter) {
+                        setStringArray(pst, 1, recipeIdArray(includeRecipeIds));
                     }
-                    int baseIndex = includeRecipeIds == null ? 0 : includeRecipeIds.length;
+                    int baseIndex = hasRecipeIdFilter ? 1 : 0;
                     pst.setLong(baseIndex + 1, timeJoined);
                     pst.setLong(baseIndex + 2, timeJoined);
                     pst.setString(baseIndex + 3, userId);
@@ -2424,22 +2351,15 @@ public class GeneralQueries {
                     return temp;
                 });
             } else {
-                String recipeIdCondition = RECIPE_ID_CONDITION.toString();
                 String QUERY = "SELECT DISTINCT primary_or_recipe_user_id, primary_or_recipe_user_time_joined FROM " +
-                        getConfig(start).getUsersTable() + " WHERE ";
-                if (!recipeIdCondition.equals("")) {
-                    QUERY += recipeIdCondition + " AND";
-                }
-                QUERY += " app_id = ? AND tenant_id = ? ORDER BY primary_or_recipe_user_time_joined " + timeJoinedOrder
+                        getConfig(start).getUsersTable() + " WHERE " + recipeIdConditionPrefix
+                        + " app_id = ? AND tenant_id = ? ORDER BY primary_or_recipe_user_time_joined " + timeJoinedOrder
                         + ", primary_or_recipe_user_id DESC LIMIT ?";
                 usersFromQuery = execute(start, QUERY, pst -> {
-                    if (includeRecipeIds != null) {
-                        for (int i = 0; i < includeRecipeIds.length; i++) {
-                            // i+1 cause this starts with 1 and not 0
-                            pst.setString(i + 1, includeRecipeIds[i].toString());
-                        }
+                    if (hasRecipeIdFilter) {
+                        setStringArray(pst, 1, recipeIdArray(includeRecipeIds));
                     }
-                    int baseIndex = includeRecipeIds == null ? 0 : includeRecipeIds.length;
+                    int baseIndex = hasRecipeIdFilter ? 1 : 0;
                     pst.setString(baseIndex + 1, tenantIdentifier.getAppId());
                     pst.setString(baseIndex + 2, tenantIdentifier.getTenantId());
                     pst.setInt(baseIndex + 3, limit);
@@ -3272,25 +3192,17 @@ public class GeneralQueries {
                         "LEFT JOIN " + getConfig(start).getRecipeUserTenantsTable() +
                         " as rt ON au.app_id = rt.app_id AND au.user_id = rt.recipe_user_id" +
                         " WHERE au.primary_or_recipe_user_id IN (SELECT primary_or_recipe_user_id FROM " +
-                        getConfig(start).getAppIdToUserIdTable() + " WHERE (user_id IN ("
-                        + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +
-                        ") OR primary_or_recipe_user_id IN (" +
-                        Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +
-                        ")) AND app_id = ?) AND au.app_id = ?";
+                        getConfig(start).getAppIdToUserIdTable() + " WHERE (user_id = ANY(?)"
+                        + " OR primary_or_recipe_user_id = ANY(?)) AND app_id = ?) AND au.app_id = ?";
 
         List<AllAuthRecipeUsersResultHolder> allAuthUsersResult = execute(start, QUERY, pst -> {
             // IN user_id
-            int index = 1;
-            for (int i = 0; i < userIds.size(); i++, index++) {
-                pst.setString(index, userIds.get(i));
-            }
+            setStringArray(pst, 1, userIds);
             // IN primary_or_recipe_user_id
-            for (int i = 0; i < userIds.size(); i++, index++) {
-                pst.setString(index, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
             // for app_id
-            pst.setString(index, appIdentifier.getAppId());
-            pst.setString(index + 1, appIdentifier.getAppId());
+            pst.setString(3, appIdentifier.getAppId());
+            pst.setString(4, appIdentifier.getAppId());
         }, result -> {
             List<AllAuthRecipeUsersResultHolder> parsedResult = new ArrayList<>();
             while (result.next()) {
@@ -3369,25 +3281,17 @@ public class GeneralQueries {
                         "LEFT JOIN " + getConfig(start).getUsersTable() +
                         " as aaru ON au.app_id = aaru.app_id AND au.user_id = aaru.user_id" +
                         " WHERE au.primary_or_recipe_user_id IN (SELECT primary_or_recipe_user_id FROM " +
-                        getConfig(start).getAppIdToUserIdTable() + " WHERE (user_id IN ("
-                        + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +
-                        ") OR primary_or_recipe_user_id IN (" +
-                        Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +
-                        ")) AND app_id = ?) AND au.app_id = ?";
+                        getConfig(start).getAppIdToUserIdTable() + " WHERE (user_id = ANY(?)"
+                        + " OR primary_or_recipe_user_id = ANY(?)) AND app_id = ?) AND au.app_id = ?";
 
         List<AllAuthRecipeUsersResultHolder> allAuthUsersResult = execute(start, QUERY, pst -> {
             // IN user_id
-            int index = 1;
-            for (int i = 0; i < userIds.size(); i++, index++) {
-                pst.setString(index, userIds.get(i));
-            }
+            setStringArray(pst, 1, userIds);
             // IN primary_or_recipe_user_id
-            for (int i = 0; i < userIds.size(); i++, index++) {
-                pst.setString(index, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
             // for app_id
-            pst.setString(index, appIdentifier.getAppId());
-            pst.setString(index + 1, appIdentifier.getAppId());
+            pst.setString(3, appIdentifier.getAppId());
+            pst.setString(4, appIdentifier.getAppId());
         }, result -> {
             List<AllAuthRecipeUsersResultHolder> parsedResult = new ArrayList<>();
             while (result.next()) {
@@ -3475,25 +3379,19 @@ public class GeneralQueries {
                         " WHERE au.primary_or_recipe_user_id IN " +
                         "    (SELECT primary_or_recipe_user_id FROM " +
                                 getConfig(start).getAppIdToUserIdTable() +
-                                " WHERE (user_id IN ("
-                                 + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +") " +
-                        "         OR primary_or_recipe_user_id IN (" + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +")) " +
+                                " WHERE (user_id = ANY(?) " +
+                        "         OR primary_or_recipe_user_id = ANY(?)) " +
                         "   AND app_id = ?) " +
                         "AND au.app_id = ?";
 
         List<AllAuthRecipeUsersResultHolder> allAuthUsersResult = execute(sqlCon, QUERY, pst -> {
             // IN user_id
-            int index = 1;
-            for (int i = 0; i < userIds.size(); i++, index++) {
-                pst.setString(index, userIds.get(i));
-            }
+            setStringArray(pst, 1, userIds);
             // IN primary_or_recipe_user_id
-            for (int i = 0; i < userIds.size(); i++, index++) {
-                pst.setString(index, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
             // for app_id
-            pst.setString(index, appIdentifier.getAppId());
-            pst.setString(index+1, appIdentifier.getAppId());
+            pst.setString(3, appIdentifier.getAppId());
+            pst.setString(4, appIdentifier.getAppId());
         }, result -> {
             List<AllAuthRecipeUsersResultHolder> parsedResult = new ArrayList<>();
             while (result.next()) {
@@ -3581,25 +3479,13 @@ public class GeneralQueries {
                 table = getConfig(start).getUsersTable();
                 userIdColumn = "user_id";
             }
-            StringBuilder QUERY = new StringBuilder("SELECT DISTINCT " + userIdColumn + " AS user_id, tenant_id "
-                    + "FROM " + table);
-            QUERY.append(" WHERE " + userIdColumn + " IN (");
-            for (int i = 0; i < userIds.length; i++) {
+            String QUERY = "SELECT DISTINCT " + userIdColumn + " AS user_id, tenant_id "
+                    + "FROM " + table
+                    + " WHERE " + userIdColumn + " = ANY(?) AND app_id = ?";
 
-                QUERY.append("?");
-                if (i != userIds.length - 1) {
-                    // not the last element
-                    QUERY.append(",");
-                }
-            }
-            QUERY.append(") AND app_id = ?");
-
-            return execute(sqlCon, QUERY.toString(), pst -> {
-                for (int i = 0; i < userIds.length; i++) {
-                    // i+1 cause this starts with 1 and not 0, and 1 is appId
-                    pst.setString(i + 1, userIds[i]);
-                }
-                pst.setString(userIds.length + 1, appIdentifier.getAppId());
+            return execute(sqlCon, QUERY, pst -> {
+                setStringArray(pst, 1, userIds);
+                pst.setString(2, appIdentifier.getAppId());
             }, result -> {
                 Map<String, List<String>> finalResult = new HashMap<>();
                 for (String userId : userIds) {
@@ -3633,25 +3519,13 @@ public class GeneralQueries {
                 table = getConfig(start).getUsersTable();
                 userIdColumn = "user_id";
             }
-            StringBuilder QUERY = new StringBuilder("SELECT DISTINCT " + userIdColumn + " AS user_id, tenant_id "
-                    + "FROM " + table);
-            QUERY.append(" WHERE " + userIdColumn + " IN (");
-            for (int i = 0; i < userIds.length; i++) {
+            String QUERY = "SELECT DISTINCT " + userIdColumn + " AS user_id, tenant_id "
+                    + "FROM " + table
+                    + " WHERE " + userIdColumn + " = ANY(?) AND app_id = ?";
 
-                QUERY.append("?");
-                if (i != userIds.length - 1) {
-                    // not the last element
-                    QUERY.append(",");
-                }
-            }
-            QUERY.append(") AND app_id = ?");
-
-            return execute(start, QUERY.toString(), pst -> {
-                for (int i = 0; i < userIds.length; i++) {
-                    // i+1 cause this starts with 1 and not 0, and 1 is appId
-                    pst.setString(i + 1, userIds[i]);
-                }
-                pst.setString(userIds.length + 1, appIdentifier.getAppId());
+            return execute(start, QUERY, pst -> {
+                setStringArray(pst, 1, userIds);
+                pst.setString(2, appIdentifier.getAppId());
             }, result -> {
                 Map<String, List<String>> finalResult = new HashMap<>();
                 for (String userId : userIds) {

@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.*;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
 
 public class BulkImportQueries {
@@ -262,27 +263,12 @@ public class BulkImportQueries {
     private static List<String> deleteBulkImportUsers(Start start, AppIdentifier appIdentifier,
                                                       @Nonnull String[] bulkImportUserIds, Connection sqlCon)
             throws SQLException, StorageQueryException {
-        StringBuilder queryBuilder = new StringBuilder(
-                "DELETE FROM " + Config.getConfig(start).getBulkImportUsersTable());
+        String query = "DELETE FROM " + Config.getConfig(start).getBulkImportUsersTable()
+                + " WHERE app_id = ? AND id = ANY(?) RETURNING id";
 
-        List<Object> parameters = new ArrayList<>();
-        queryBuilder.append(" WHERE app_id = ?");
-        parameters.add(appIdentifier.getAppId());
-        queryBuilder.append(" AND id IN (");
-        for (int i = 0; i < bulkImportUserIds.length; i++) {
-            if (i != 0) {
-                queryBuilder.append(", ");
-            }
-            queryBuilder.append("?");
-            parameters.add(bulkImportUserIds[i]);
-        }
-        queryBuilder.append(") RETURNING id");
-
-        String query = queryBuilder.toString();
         PreparedStatementValueSetter setter = pst -> {
-            for (int i = 0; i < parameters.size(); i++) {
-                pst.setObject(i + 1, parameters.get(i));
-            }
+            pst.setString(1, appIdentifier.getAppId());
+            setStringArray(pst, 2, bulkImportUserIds);
         };
         ResultSetValueExtractor<List<String>> mapper = result -> {
             List<String> deletedIds = new ArrayList<>();

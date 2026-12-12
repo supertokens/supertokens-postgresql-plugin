@@ -36,6 +36,7 @@ import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
 import io.supertokens.storage.postgresql.Start;
 import io.supertokens.storage.postgresql.config.Config;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.utils.Utils;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
 
@@ -150,13 +151,10 @@ public class UserMetadataQueries {
         }
         // Note: FOR UPDATE removed - caller should obtain user locks via UserLockingStorage before calling this method
         String QUERY = "SELECT user_id, user_metadata FROM " + getConfig(start).getUserMetadataTable()
-                + " WHERE app_id = ? AND user_id IN (" + Utils.generateCommaSeperatedQuestionMarks(userIds.size())
-                + ")";
+                + " WHERE app_id = ? AND user_id = ANY(?)";
         return execute(con, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for (int i = 0; i< userIds.size(); i++){
-                pst.setString(2+i, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
         }, result -> {
             Map<String, JsonObject> userMetadataByUserId = new HashMap<>();
             JsonParser jp = new JsonParser();

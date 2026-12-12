@@ -37,6 +37,7 @@ import java.util.Map;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.*;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
 
 public class UserIdMappingQueries {
@@ -215,23 +216,11 @@ public class UserIdMappingQueries {
         }
 
         // No need to filter based on tenantId because the id list is already filtered for a tenant
-        StringBuilder QUERY = new StringBuilder(
-                "SELECT * FROM " + Config.getConfig(start).getUserIdMappingTable() + " WHERE app_id = ? AND " +
-                        "supertokens_user_id IN (");
-        for (int i = 0; i < userIds.size(); i++) {
-            QUERY.append("?");
-            if (i != userIds.size() - 1) {
-                // not the last element
-                QUERY.append(",");
-            }
-        }
-        QUERY.append(")");
-        return execute(start, QUERY.toString(), pst -> {
+        String QUERY = "SELECT * FROM " + Config.getConfig(start).getUserIdMappingTable() + " WHERE app_id = ? AND " +
+                "supertokens_user_id = ANY(?)";
+        return execute(start, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for (int i = 0; i < userIds.size(); i++) {
-                // i+2 cause this starts with 1 and not 0, and 1 is appId
-                pst.setString(i + 2, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
         }, result -> {
             HashMap<String, String> userIdMappings = new HashMap<>();
             while (result.next()) {
@@ -259,23 +248,11 @@ public class UserIdMappingQueries {
         }
 
         // No need to filter based on tenantId because the id list is already filtered for a tenant
-        StringBuilder QUERY = new StringBuilder(
-                "SELECT * FROM " + Config.getConfig(start).getUserIdMappingTable() + " WHERE app_id = ? AND " +
-                        "supertokens_user_id IN (");
-        for (int i = 0; i < userIds.size(); i++) {
-            QUERY.append("?");
-            if (i != userIds.size() - 1) {
-                // not the last element
-                QUERY.append(",");
-            }
-        }
-        QUERY.append(")");
-        return execute(sqlCon, QUERY.toString(), pst -> {
+        String QUERY = "SELECT * FROM " + Config.getConfig(start).getUserIdMappingTable() + " WHERE app_id = ? AND " +
+                "supertokens_user_id = ANY(?)";
+        return execute(sqlCon, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for (int i = 0; i < userIds.size(); i++) {
-                // i+2 cause this starts with 1 and not 0, and 1 is appId
-                pst.setString(i + 2, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
         }, result -> {
             HashMap<String, String> userIdMappings = new HashMap<>();
             while (result.next()) {
@@ -395,14 +372,11 @@ public class UserIdMappingQueries {
             return new ArrayList<>();
         }
         String QUERY = "SELECT * FROM " + Config.getConfig(start).getUserIdMappingTable()
-                + " WHERE app_id = ? AND external_user_id IN ( "+ Utils.generateCommaSeperatedQuestionMarks(
-                userId.size()) + " )";
+                + " WHERE app_id = ? AND external_user_id = ANY(?)";
 
         return execute(sqlCon, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for(int i = 0; i < userId.size(); i++) {
-                pst.setString(2 + i, userId.get(i));
-            }
+            setStringArray(pst, 2, userId);
         }, result -> {
             List<UserIdMapping> results =  new ArrayList<>();
             while (result.next()) {
@@ -420,14 +394,11 @@ public class UserIdMappingQueries {
             return new ArrayList<>();
         }
         String QUERY = "SELECT * FROM " + Config.getConfig(start).getUserIdMappingTable()
-                + " WHERE app_id = ? AND supertokens_user_id IN ( "+ Utils.generateCommaSeperatedQuestionMarks(
-                userId.size()) + " )";
+                + " WHERE app_id = ? AND supertokens_user_id = ANY(?)";
 
         return execute(sqlCon, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for(int i = 0; i < userId.size(); i++) {
-                pst.setString(2 + i, userId.get(i));
-            }
+            setStringArray(pst, 2, userId);
         }, result -> {
             List<UserIdMapping> results =  new ArrayList<>();
             while (result.next()) {
