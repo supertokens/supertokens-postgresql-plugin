@@ -42,6 +42,7 @@ import java.util.Map;
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.execute;
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import static java.lang.System.currentTimeMillis;
 import io.supertokens.storage.postgresql.annotations.AtomicAutoCommitWrite;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
@@ -345,7 +346,7 @@ public class SessionQueries {
         if (sessionHandles.length == 0) {
             return 0;
         }
-        return update(start, getDeleteSessionQuery(start, sessionHandles.length),
+        return update(start, getDeleteSessionQuery(start),
                 deleteSessionSetter(tenantIdentifier, sessionHandles));
     }
 
@@ -357,22 +358,13 @@ public class SessionQueries {
         if (sessionHandles.length == 0) {
             return 0;
         }
-        return update(sqlCon, getDeleteSessionQuery(start, sessionHandles.length),
+        return update(sqlCon, getDeleteSessionQuery(start),
                 deleteSessionSetter(tenantIdentifier, sessionHandles));
     }
 
-    private static String getDeleteSessionQuery(Start start, int numberOfSessionHandles) {
-        StringBuilder QUERY = new StringBuilder(
-                "DELETE FROM " + Config.getConfig(start).getSessionInfoTable()
-                        + " WHERE app_id = ? AND tenant_id = ? AND session_handle IN (");
-        for (int i = 0; i < numberOfSessionHandles; i++) {
-            if (i == numberOfSessionHandles - 1) {
-                QUERY.append("?)");
-            } else {
-                QUERY.append("?, ");
-            }
-        }
-        return QUERY.toString();
+    private static String getDeleteSessionQuery(Start start) {
+        return "DELETE FROM " + Config.getConfig(start).getSessionInfoTable()
+                + " WHERE app_id = ? AND tenant_id = ? AND session_handle = ANY(?)";
     }
 
     private static PreparedStatementValueSetter deleteSessionSetter(TenantIdentifier tenantIdentifier,
@@ -380,9 +372,7 @@ public class SessionQueries {
         return pst -> {
             pst.setString(1, tenantIdentifier.getAppId());
             pst.setString(2, tenantIdentifier.getTenantId());
-            for (int i = 0; i < sessionHandles.length; i++) {
-                pst.setString(i + 3, sessionHandles[i]);
-            }
+            setStringArray(pst, 3, sessionHandles);
         };
     }
 
@@ -514,14 +504,12 @@ public class SessionQueries {
             return new HashMap<>();
         }
         String QUERY = "SELECT user_id, session_handle FROM " + getConfig(start).getSessionInfoTable()
-                + " WHERE app_id = ? AND expires_at >= ? AND user_id IN ( " + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) + " )";
+                + " WHERE app_id = ? AND expires_at >= ? AND user_id = ANY(?)";
 
         return execute(start, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
             pst.setLong(2, currentTimeMillis());
-            for(int i = 0; i < userIds.size() ; i++){
-                pst.setString(3 + i, userIds.get(i));
-            }
+            setStringArray(pst, 3, userIds);
         }, result -> {
             Map<String, List<String>> temp = new HashMap<>();
             while (result.next()) {

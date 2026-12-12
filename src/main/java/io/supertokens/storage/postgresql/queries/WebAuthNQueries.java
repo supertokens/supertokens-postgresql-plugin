@@ -49,6 +49,7 @@ import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
 import io.supertokens.storage.postgresql.Start;
 import io.supertokens.storage.postgresql.config.Config;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.utils.Utils;
 import io.supertokens.storage.postgresql.annotations.AtomicAutoCommitWrite;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
@@ -585,14 +586,11 @@ public class WebAuthNQueries {
                 + "FROM " + getConfig(start).getWebAuthNUserToTenantTable() + " AS ep"
                 + " JOIN " + getConfig(start).getUsersTable() + " AS all_users"
                 + " ON ep.app_id = all_users.app_id AND ep.user_id = all_users.user_id"
-                + " WHERE ep.app_id = ? AND ep.email IN (" + Utils.generateCommaSeperatedQuestionMarks(emails.size()) + ")";
+                + " WHERE ep.app_id = ? AND ep.email = ANY(?)";
 
         return execute(sqlConnection, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            int i = 2;
-            for(String email : emails) {
-                pst.setString(i++, email);
-            }
+            setStringArray(pst, 2, emails);
         }, result -> {
             List<String> idResult = new ArrayList<>();
             if (result.next()) {
@@ -610,15 +608,12 @@ public class WebAuthNQueries {
                 + " JOIN " + getConfig(start).getAppIdToUserIdTable() + " AS auid"
                 + " ON ruai.app_id = auid.app_id AND ruai.recipe_user_id = auid.user_id"
                 + " WHERE ruai.app_id = ? AND ruai.account_info_type = 'email'"
-                + " AND ruai.account_info_value IN (" + Utils.generateCommaSeperatedQuestionMarks(emails.size()) + ")"
+                + " AND ruai.account_info_value = ANY(?)"
                 + " AND ruai.recipe_id = 'webauthn'";
 
         return execute(sqlConnection, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            int i = 2;
-            for(String email : emails) {
-                pst.setString(i++, email);
-            }
+            setStringArray(pst, 2, emails);
         }, result -> {
             List<String> idResult = new ArrayList<>();
             if (result.next()) {
@@ -677,14 +672,11 @@ public class WebAuthNQueries {
                 "LEFT JOIN " + emailVerificationTable + " as email_verification ON webauthn.app_id = " +
                 "email_verification.app_id AND " + emailVerificationUserMatch(readMapping) + " " +
                 " AND email_verification.email = webauthn.email " +
-                "WHERE webauthn.app_id = ? AND webauthn.user_id IN (" + Utils.generateCommaSeperatedQuestionMarks(ids.size()) + ")";
+                "WHERE webauthn.app_id = ? AND webauthn.user_id = ANY(?)";
 
         return execute(connection, queryAll, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            int index = 2;
-            for (String id : ids) {
-                pst.setString(index++, id);
-            }
+            setStringArray(pst, 2, ids);
         }, result -> {
             Map<String, LoginMethod> users = new HashMap<>();
             while (result.next()) {

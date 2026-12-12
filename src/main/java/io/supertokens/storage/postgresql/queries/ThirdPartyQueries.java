@@ -48,6 +48,7 @@ import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
 import io.supertokens.storage.postgresql.Start;
 import io.supertokens.storage.postgresql.config.Config;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.utils.Utils;
 
 public class ThirdPartyQueries {
@@ -258,16 +259,11 @@ public class ThirdPartyQueries {
             throws SQLException, StorageQueryException {
         if (ids != null && !ids.isEmpty()) {
             String QUERY = "SELECT user_id, third_party_id, third_party_user_id, email, time_joined "
-                    + "FROM " + getConfig(start).getThirdPartyUsersTable() + " WHERE user_id IN (" +
-                    Utils.generateCommaSeperatedQuestionMarks(ids.size()) + ") AND app_id = ?";
+                    + "FROM " + getConfig(start).getThirdPartyUsersTable() + " WHERE user_id = ANY(?) AND app_id = ?";
 
             List<UserInfoPartial> userInfos = execute(start, QUERY, pst -> {
-                int index = 1;
-                for (String id : ids) {
-                    pst.setString(index, id);
-                    index++;
-                }
-                pst.setString(index, appIdentifier.getAppId());
+                setStringArray(pst, 1, ids);
+                pst.setString(2, appIdentifier.getAppId());
             }, result -> {
                 List<UserInfoPartial> finalResult = new ArrayList<>();
                 while (result.next()) {
@@ -290,16 +286,11 @@ public class ThirdPartyQueries {
             throws SQLException, StorageQueryException {
         if (ids != null && !ids.isEmpty()) {
             String QUERY = "SELECT user_id, third_party_id, third_party_user_id, email, time_joined "
-                    + "FROM " + getConfig(start).getThirdPartyUsersTable() + " WHERE user_id IN (" +
-                    Utils.generateCommaSeperatedQuestionMarks(ids.size()) + ") AND app_id = ?";
+                    + "FROM " + getConfig(start).getThirdPartyUsersTable() + " WHERE user_id = ANY(?) AND app_id = ?";
 
             List<UserInfoPartial> userInfos = execute(con, QUERY, pst -> {
-                int index = 1;
-                for (String id : ids) {
-                    pst.setString(index, id);
-                    index++;
-                }
-                pst.setString(index, appIdentifier.getAppId());
+                setStringArray(pst, 1, ids);
+                pst.setString(2, appIdentifier.getAppId());
             }, result -> {
                 List<UserInfoPartial> finalResult = new ArrayList<>();
                 while (result.next()) {
@@ -374,31 +365,29 @@ public class ThirdPartyQueries {
         // two lists. Using two independent IN clauses would also match unrelated pairings that happen
         // to share a third_party_id or third_party_user_id with a requested pair (e.g. asking for
         // (google, u1) and (facebook, u2) would spuriously match (google, u2) and (facebook, u1)).
-        StringBuilder pairPlaceholders = new StringBuilder();
-        for (int i = 0; i < thirdPartyUserIdToThirdPartyId.size(); i++) {
-            if (i > 0) {
-                pairPlaceholders.append(", ");
-            }
-            pairPlaceholders.append("(?, ?)");
+        // IN (SELECT * FROM unnest(...)) preserves exact IN row-value tuple semantics while keeping the
+        // statement text constant so PostgreSQL can reuse the server-side prepared statement plan.
+        String[] thirdPartyIds = new String[thirdPartyUserIdToThirdPartyId.size()];
+        String[] thirdPartyUserIds = new String[thirdPartyUserIdToThirdPartyId.size()];
+        int pairIndex = 0;
+        // The map is keyed by third_party_user_id with third_party_id as the value; each entry becomes
+        // one (third_party_id, third_party_user_id) tuple in the unnested row-value set above.
+        for (Map.Entry<String, String> entry : thirdPartyUserIdToThirdPartyId.entrySet()) {
+            thirdPartyIds[pairIndex] = entry.getValue();
+            thirdPartyUserIds[pairIndex] = entry.getKey();
+            pairIndex++;
         }
         String QUERY = "SELECT DISTINCT all_users.primary_or_recipe_user_id AS user_id "
                 + "FROM " + getConfig(start).getThirdPartyUsersTable() + " AS tp" +
                 " JOIN " + getConfig(start).getUsersTable() + " AS all_users" +
                 " ON tp.app_id = all_users.app_id AND tp.user_id = all_users.user_id" +
-                " WHERE tp.app_id = ? AND (tp.third_party_id, tp.third_party_user_id) IN ( "
-                + pairPlaceholders + " )";
+                " WHERE tp.app_id = ? AND (tp.third_party_id, tp.third_party_user_id) IN"
+                + " (SELECT * FROM unnest(?::varchar[], ?::varchar[]))";
 
         return execute(con, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            int counter = 2;
-            // The map is keyed by third_party_user_id with third_party_id as the value; bind each
-            // entry as the (third_party_id, third_party_user_id) tuple in the row-value list above.
-            for (Map.Entry<String, String> entry : thirdPartyUserIdToThirdPartyId.entrySet()) {
-                pst.setString(counter, entry.getValue());
-                counter++;
-                pst.setString(counter, entry.getKey());
-                counter++;
-            }
+            setStringArray(pst, 2, thirdPartyIds);
+            setStringArray(pst, 3, thirdPartyUserIds);
         }, result -> {
             List<String> userIds = new ArrayList<>();
             while (result.next()) {
