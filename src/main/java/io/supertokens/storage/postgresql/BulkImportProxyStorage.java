@@ -69,7 +69,18 @@ public class BulkImportProxyStorage extends Start implements BulkImportProxySQLS
     @Override
     protected <T> T startTransactionHelper(TransactionLogic<T> logic)
             throws StorageQueryException, StorageTransactionLogicException, SQLException, TenantOrAppNotFoundException {
-        return logic.mainLogicAndCommit(new TransactionConnection(getTransactionConnection()));
+        try (DbTelemetryContext.Scope ignored = DbTelemetryContext.bind(this.getDbTelemetryContext())) {
+            return logic.mainLogicAndCommit(new TransactionConnection(getTransactionConnection()));
+        }
+    }
+
+    @Override
+    DbTelemetryContext getDbTelemetryContext() {
+        DbTelemetryContext base = super.getDbTelemetryContext();
+        if (base == null) {
+            return null;
+        }
+        return base.withPoolName(base.poolName() + "-bulk-import");
     }
 
     @Override
