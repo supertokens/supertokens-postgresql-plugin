@@ -7,6 +7,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [10.4.0]
+
+- Core instances that share a database tell each other to reload cached settings over PostgreSQL LISTEN/NOTIFY
+  (plugin interface 11.4). Each instance keeps one extra connection per database for it.
+- Adds `postgresql_listen_connection_uri`, for deployments with a connection pooler that does not keep sessions
+  (such as PgBouncer in transaction mode) in front of PostgreSQL.
+
 ## [10.3.2]
 
 - Fixes SAML logins without a `state` failing on databases set up with `migration-scripts/v9.3.0.sql`, which

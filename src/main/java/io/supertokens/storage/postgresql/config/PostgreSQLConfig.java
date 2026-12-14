@@ -175,6 +175,18 @@ public class PostgreSQLConfig {
             defaultValue = "null", isOptional = true)
     private String postgresql_connection_uri = null;
 
+    @EnvName("POSTGRESQL_LISTEN_CONNECTION_URI")
+    @JsonProperty
+    @NotConflictingWithinUserPool
+    @DashboardInfo(
+            description = "Only needed when a connection pooler that does not keep sessions (such as PgBouncer in " +
+                    "transaction mode) sits between SuperTokens and PostgreSQL. Core instances that share a " +
+                    "database tell each other to reload cached settings over a LISTEN connection, which needs a " +
+                    "session: point this at PostgreSQL directly. Same format as postgresql_connection_uri; the " +
+                    "parts it leaves out are taken from the regular connection settings.",
+            defaultValue = "null", isOptional = true)
+    private String postgresql_listen_connection_uri = null;
+
     @EnvName("POSTGRESQL_CONNECTION_ATTRIBUTES")
     @ConnectionPoolProperty
     @DashboardInfo(description = "The connection attributes of the PostgreSQL database.",
@@ -359,6 +371,10 @@ public class PostgreSQLConfig {
 
     public String getConnectionURI() {
         return postgresql_connection_uri;
+    }
+
+    public String getListenConnectionUri() {
+        return postgresql_listen_connection_uri;
     }
 
     // Parsed-enum cache for migration_mode. Populated lazily on the first call to
@@ -643,6 +659,17 @@ public class PostgreSQLConfig {
         }
 
         if (!skipValidation) {
+            if (postgresql_listen_connection_uri != null) {
+                try {
+                    URI ignored = URI.create(postgresql_listen_connection_uri);
+                } catch (Exception e) {
+                    throw new InvalidConfigException(
+                            "The provided postgresql listen connection URI has an incorrect format. Please use a "
+                                    + "format like postgresql://[user[:[password]]@]host[:port][/dbname][?attr1=val1"
+                                    + "&attr2=val2...");
+                }
+            }
+
             if (postgresql_connection_uri != null) {
                 try {
                     URI ignored = URI.create(postgresql_connection_uri);
