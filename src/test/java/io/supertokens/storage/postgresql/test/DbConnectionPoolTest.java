@@ -88,6 +88,7 @@ public class DbConnectionPoolTest {
         Start start = (Start) StorageLayer.getBaseStorage(process.getProcess());
         String testDbName = DatabaseTestHelper.getCurrentTestDatabase();
         assertEquals(10, start.getDbActivityCount(testDbName));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(testDbName));
 
         JsonObject config = new JsonObject();
         start.modifyConfigToAddANewUserPoolForTesting(config, 1);
@@ -104,6 +105,7 @@ public class DbConnectionPoolTest {
 
         String tenantDbName = getTenantDatabaseName(1);
         assertEquals(10, start.getDbActivityCount(tenantDbName));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(tenantDbName));
 
         // change connection pool size
         config.addProperty("postgresql_connection_pool_size", 20);
@@ -119,12 +121,14 @@ public class DbConnectionPoolTest {
         Thread.sleep(2000); // let the new tenant be ready
 
         assertEquals(20, start.getDbActivityCount(tenantDbName));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(tenantDbName));
 
         // delete tenant
         Multitenancy.deleteTenant(new TenantIdentifier(null, null, "t1"), process.getProcess());
         Thread.sleep(2000); // let the tenant be deleted
 
         assertEquals(0, start.getDbActivityCount(tenantDbName));
+        assertEquals(0, start.getDbCacheInvalidationListenerCount(tenantDbName));
 
         process.kill();
         assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
@@ -278,6 +282,7 @@ public class DbConnectionPoolTest {
             Start start = (Start) StorageLayer.getBaseStorage(process.getProcess());
             String testDbName = DatabaseTestHelper.getCurrentTestDatabase();
             assertEquals(10, start.getDbActivityCount(testDbName));
+            assertEquals(1, start.getDbCacheInvalidationListenerCount(testDbName));
 
             process.kill();
             assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
@@ -299,6 +304,7 @@ public class DbConnectionPoolTest {
         Start start = (Start) StorageLayer.getBaseStorage(process.getProcess());
         String testDbName = DatabaseTestHelper.getCurrentTestDatabase();
         assertEquals(10, start.getDbActivityCount(testDbName));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(testDbName));
 
         JsonObject config = new JsonObject();
         start.modifyConfigToAddANewUserPoolForTesting(config, 1);
@@ -316,6 +322,7 @@ public class DbConnectionPoolTest {
         for (int retry = 0; retry < 5; retry++) {
             try {
                 assertEquals(10, start.getDbActivityCount(getTenantDatabaseName(1)));
+                assertEquals(1, start.getDbCacheInvalidationListenerCount(getTenantDatabaseName(1)));
                 break;
             } catch (AssertionError e) {
                 Thread.sleep(1000);
@@ -324,6 +331,7 @@ public class DbConnectionPoolTest {
         }
 
         assertEquals(10, start.getDbActivityCount(getTenantDatabaseName(1)));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(getTenantDatabaseName(1)));
 
         // change connection pool size
         config.addProperty("postgresql_connection_pool_size", 20);
@@ -340,12 +348,14 @@ public class DbConnectionPoolTest {
         Thread.sleep(2000); // let the new tenant be ready
 
         assertEquals(5, start.getDbActivityCount(getTenantDatabaseName(1)));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(getTenantDatabaseName(1)));
 
         // delete tenant
         Multitenancy.deleteTenant(new TenantIdentifier(null, null, "t1"), process.getProcess());
         Thread.sleep(2000); // let the tenant be deleted
 
         assertEquals(0, start.getDbActivityCount(getTenantDatabaseName(1)));
+        assertEquals(0, start.getDbCacheInvalidationListenerCount(getTenantDatabaseName(1)));
 
         process.kill();
         assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
@@ -366,6 +376,7 @@ public class DbConnectionPoolTest {
         Start start = (Start) StorageLayer.getBaseStorage(process.getProcess());
         String testDbName = DatabaseTestHelper.getCurrentTestDatabase();
         assertEquals(10, start.getDbActivityCount(testDbName));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(testDbName));
 
         JsonObject config = new JsonObject();
         start.modifyConfigToAddANewUserPoolForTesting(config, 1);
@@ -425,12 +436,14 @@ public class DbConnectionPoolTest {
         Thread.sleep(15000); // let the idle connections time out (10s idle + 1s housekeeping + buffer)
 
         assertEquals(5, start.getDbActivityCount(getTenantDatabaseName(1)));
+        assertEquals(1, start.getDbCacheInvalidationListenerCount(getTenantDatabaseName(1)));
 
         // delete tenant
         Multitenancy.deleteTenant(new TenantIdentifier(null, null, "t1"), process.getProcess());
         Thread.sleep(3000); // let the tenant be deleted
 
         assertEquals(0, start.getDbActivityCount(getTenantDatabaseName(1)));
+        assertEquals(0, start.getDbCacheInvalidationListenerCount(getTenantDatabaseName(1)));
 
         process.kill();
         assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));

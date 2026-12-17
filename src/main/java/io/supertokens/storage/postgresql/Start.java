@@ -5144,11 +5144,31 @@ public class Start
 
 
 
+    /**
+     * Connections to {@code dbname}, except the cache invalidation LISTEN connections, which are not part of any
+     * pool. See {@link #getDbCacheInvalidationListenerCount(String)} for those.
+     */
     @TestOnly
     public int getDbActivityCount(String dbname) throws SQLException, StorageQueryException {
-        String QUERY = "SELECT COUNT(*) as c FROM pg_stat_activity WHERE datname = ?;";
+        String QUERY = "SELECT COUNT(*) as c FROM pg_stat_activity WHERE datname = ? AND application_name <> ?;";
         return execute(this, QUERY, pst -> {
             pst.setString(1, dbname);
+            pst.setString(2, CacheInvalidationNotifications.LISTEN_APPLICATION_NAME);
+        }, result -> {
+            if (result.next()) {
+                return result.getInt("c");
+            }
+            return -1;
+        });
+    }
+
+    /** Cache invalidation LISTEN connections to {@code dbname}. */
+    @TestOnly
+    public int getDbCacheInvalidationListenerCount(String dbname) throws SQLException, StorageQueryException {
+        String QUERY = "SELECT COUNT(*) as c FROM pg_stat_activity WHERE datname = ? AND application_name = ?;";
+        return execute(this, QUERY, pst -> {
+            pst.setString(1, dbname);
+            pst.setString(2, CacheInvalidationNotifications.LISTEN_APPLICATION_NAME);
         }, result -> {
             if (result.next()) {
                 return result.getInt("c");

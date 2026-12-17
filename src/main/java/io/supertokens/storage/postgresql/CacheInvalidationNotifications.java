@@ -48,6 +48,9 @@ import java.util.Properties;
  */
 public final class CacheInvalidationNotifications {
 
+    /** {@code application_name} of the dedicated LISTEN connection, so it can be told apart from pooled ones. */
+    public static final String LISTEN_APPLICATION_NAME = "supertokens-core cache invalidation";
+
     private static final String CHANNEL_PREFIX = "supertokens_cache_";
     private static final long POLL_MS = 1000;
     private static final long HEALTH_CHECK_INTERVAL_MS = 30_000;
@@ -140,7 +143,7 @@ public final class CacheInvalidationNotifications {
         props.setProperty("tcpKeepAlive", "true");
         props.setProperty("socketTimeout", "60");
         props.setProperty("connectTimeout", "10");
-        props.setProperty("ApplicationName", "supertokens-core cache invalidation");
+        props.setProperty("ApplicationName", LISTEN_APPLICATION_NAME);
         // Instantiated directly: DriverManager only hands out drivers visible to the caller's class loader, and
         // the plugin is loaded by its own one.
         Connection con = new org.postgresql.Driver().connect(url, props);
