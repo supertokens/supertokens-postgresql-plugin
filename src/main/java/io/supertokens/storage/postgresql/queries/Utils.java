@@ -17,13 +17,37 @@
 package io.supertokens.storage.postgresql.queries;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.Collection;
 
 import io.supertokens.pluginInterface.exceptions.StorageQueryException;
 import io.supertokens.storage.postgresql.LockFailure;
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.execute;
 
 public class Utils {
+
+    /**
+     * Binds a collection of strings as a PostgreSQL array parameter (for {@code col = ANY(?)}).
+     *
+     * <p>Always uses {@code VARCHAR} (never {@code TEXT}) as the array element type: many SuperTokens
+     * columns (like {@code user_id}) are {@code CHAR(36)} ({@code bpchar}), and {@code bpchar = ANY($1::text[])}
+     * forces a Seq Scan under generic prepared-statement plans, whereas {@code bpchar = ANY($1::varchar[])}
+     * produces an Index Scan.
+     */
+    public static void setStringArray(PreparedStatement pst, int parameterIndex, Collection<String> values)
+            throws SQLException {
+        pst.setArray(parameterIndex, pst.getConnection().createArrayOf("VARCHAR", values.toArray(new String[0])));
+    }
+
+    /**
+     * Binds a string array as a PostgreSQL array parameter (for {@code col = ANY(?)}). See
+     * {@link #setStringArray(PreparedStatement, int, Collection)} for why the element type is {@code VARCHAR}.
+     */
+    public static void setStringArray(PreparedStatement pst, int parameterIndex, String[] values)
+            throws SQLException {
+        pst.setArray(parameterIndex, pst.getConnection().createArrayOf("VARCHAR", values));
+    }
 
     /**
      * Acquires a PostgreSQL advisory lock using two string keys.

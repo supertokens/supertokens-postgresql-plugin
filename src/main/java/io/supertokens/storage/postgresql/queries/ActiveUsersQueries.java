@@ -18,6 +18,7 @@ import java.util.Map;
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.execute;
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.annotations.AtomicAutoCommitWrite;
 
 public class ActiveUsersQueries {
@@ -175,14 +176,12 @@ public class ActiveUsersQueries {
             return new HashMap<>();
         }
         String QUERY = "SELECT user_id, last_active_time FROM " + Config.getConfig(start).getUserLastActiveTable()
-                + " WHERE app_id = ? AND user_id IN ( " + Utils.generateCommaSeperatedQuestionMarks(userIds.size())+ " )";
+                + " WHERE app_id = ? AND user_id = ANY(?)";
 
         try {
             return execute(start, QUERY, pst -> {
                 pst.setString(1, appIdentifier.getAppId());
-                for (int i = 0; i < userIds.size(); i++) {
-                    pst.setString(2+i, userIds.get(i));
-                }
+                setStringArray(pst, 2, userIds);
             }, res -> {
                 Map<String, Long> lastActiveByUserIds = new HashMap<>();
                 while (res.next()) {

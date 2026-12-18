@@ -37,6 +37,7 @@ import java.util.stream.Collectors;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.execute;
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.annotations.AtomicAutoCommitWrite;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
 
@@ -305,14 +306,10 @@ public class OAuthQueries {
             return Collections.emptyList();
         }
         String QUERY = "SELECT * FROM " + Config.getConfig(start).getOAuthClientsTable()
-                + " WHERE app_id = ? AND client_id IN ( "
-                + Utils.generateCommaSeperatedQuestionMarks(clientIds.size())
-                + " );";
+                + " WHERE app_id = ? AND client_id = ANY(?) ;";
         return execute(start, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for (int i = 0; i < clientIds.size(); i++) {
-                pst.setString(i + 2, clientIds.get(i));
-            }
+            setStringArray(pst, 2, clientIds);
         }, (result) -> {
             List<OAuthClient> res = new ArrayList<>();
             while (result.next()) {

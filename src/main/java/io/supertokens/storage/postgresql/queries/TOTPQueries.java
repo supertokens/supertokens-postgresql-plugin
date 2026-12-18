@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.*;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.annotations.AtomicAutoCommitWrite;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
 
@@ -312,13 +313,11 @@ public class TOTPQueries {
             return new HashMap<>();
         }
         String QUERY = "SELECT * FROM " + Config.getConfig(start).getTotpUserDevicesTable()
-                + " WHERE app_id = ? AND user_id IN (" + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) + ");";
+                + " WHERE app_id = ? AND user_id = ANY(?);";
 
         return execute(start, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for(int i = 0; i < userIds.size(); i++) {
-                pst.setString(2+i, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
         }, result -> {
             Map<String, List<TOTPDevice>> devicesByUserIds = new HashMap<>();
             while (result.next()) {

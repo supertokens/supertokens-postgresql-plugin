@@ -53,6 +53,7 @@ import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
 import io.supertokens.storage.postgresql.Start;
 import io.supertokens.storage.postgresql.config.Config;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import io.supertokens.storage.postgresql.utils.Utils;
 
 public class PasswordlessQueries {
@@ -850,16 +851,11 @@ public class PasswordlessQueries {
         if (ids != null && !ids.isEmpty()) {
             // No need to filter based on tenantId because the id list is already filtered for a tenant
             String QUERY = "SELECT user_id, email, phone_number, time_joined "
-                    + "FROM " + getConfig(start).getPasswordlessUsersTable() + " WHERE user_id IN (" +
-                    Utils.generateCommaSeperatedQuestionMarks(ids.size()) + ") AND app_id = ?";
+                    + "FROM " + getConfig(start).getPasswordlessUsersTable() + " WHERE user_id = ANY(?) AND app_id = ?";
 
             List<UserInfoPartial> userInfos = execute(start, QUERY, pst -> {
-                int index = 1;
-                for (String id : ids) {
-                    pst.setString(index, id);
-                    index++;
-                }
-                pst.setString(index, appIdentifier.getAppId());
+                setStringArray(pst, 1, ids);
+                pst.setString(2, appIdentifier.getAppId());
             }, result -> {
                 List<UserInfoPartial> finalResult = new ArrayList<>();
                 while (result.next()) {
@@ -880,16 +876,11 @@ public class PasswordlessQueries {
         if (ids != null && !ids.isEmpty()) {
             // No need to filter based on tenantId because the id list is already filtered for a tenant
             String QUERY = "SELECT user_id, email, phone_number, time_joined "
-                    + "FROM " + getConfig(start).getPasswordlessUsersTable() + " WHERE user_id IN (" +
-                    Utils.generateCommaSeperatedQuestionMarks(ids.size()) + ") AND app_id = ?";
+                    + "FROM " + getConfig(start).getPasswordlessUsersTable() + " WHERE user_id = ANY(?) AND app_id = ?";
 
             List<UserInfoPartial> userInfos = execute(con, QUERY, pst -> {
-                int index = 1;
-                for (String id : ids) {
-                    pst.setString(index, id);
-                    index++;
-                }
-                pst.setString(index, appIdentifier.getAppId());
+                setStringArray(pst, 1, ids);
+                pst.setString(2, appIdentifier.getAppId());
             }, result -> {
                 List<UserInfoPartial> finalResult = new ArrayList<>();
                 while (result.next()) {

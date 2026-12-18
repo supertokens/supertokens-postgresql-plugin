@@ -35,6 +35,7 @@ import java.util.*;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.*;
 import static io.supertokens.storage.postgresql.config.Config.getConfig;
+import static io.supertokens.storage.postgresql.queries.Utils.setStringArray;
 import static java.lang.System.currentTimeMillis;
 import io.supertokens.storage.postgresql.annotations.AtomicAutoCommitWrite;
 import io.supertokens.storage.postgresql.annotations.UnauditedAutoCommitWrite;
@@ -336,19 +337,12 @@ public class EmailVerificationQueries {
         }
 
         String QUERY = "SELECT * FROM " + getConfig(start).getEmailVerificationTable()
-                + " WHERE app_id = ? AND user_id IN (" +
-                Utils.generateCommaSeperatedQuestionMarks(supertokensOrExternalUserIdsToQuery.size()) +
-                ") AND email IN (" + Utils.generateCommaSeperatedQuestionMarks(emails.size()) + ")";
+                + " WHERE app_id = ? AND user_id = ANY(?) AND email = ANY(?)";
 
         return execute(sqlCon, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            int index = 2;
-            for (String userId : supertokensOrExternalUserIdsToQuery) {
-                pst.setString(index++, userId);
-            }
-            for (String email : emails) {
-                pst.setString(index++, email);
-            }
+            setStringArray(pst, 2, supertokensOrExternalUserIdsToQuery);
+            setStringArray(pst, 3, emails);
         }, result -> {
             List<String> res = new ArrayList<>();
             while (result.next()) {
@@ -407,18 +401,11 @@ public class EmailVerificationQueries {
             supertokensOrExternalUserIdToEmailMap.put(supertokensOrExternalUserId, ue.email);
         }
         String QUERY = "SELECT * FROM " + getConfig(start).getEmailVerificationTable()
-                + " WHERE app_id = ? AND user_id IN (" +
-                Utils.generateCommaSeperatedQuestionMarks(supertokensOrExternalUserIdsToQuery.size()) +
-                ") AND email IN (" + Utils.generateCommaSeperatedQuestionMarks(emails.size()) + ")";
+                + " WHERE app_id = ? AND user_id = ANY(?) AND email = ANY(?)";
         return execute(start, QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            int index = 2;
-            for (String userId : supertokensOrExternalUserIdsToQuery) {
-                pst.setString(index++, userId);
-            }
-            for (String email : emails) {
-                pst.setString(index++, email);
-            }
+            setStringArray(pst, 2, supertokensOrExternalUserIdsToQuery);
+            setStringArray(pst, 3, emails);
         }, result -> {
             List<String> res = new ArrayList<>();
             while (result.next()) {
@@ -537,14 +524,12 @@ public class EmailVerificationQueries {
 
         String email_verificiation_tokens_QUERY = "SELECT * FROM " + getConfig(start).getEmailVerificationTokensTable()
                 + " WHERE app_id = ? AND tenant_id IN (SELECT tenant_id FROM " + getConfig(start).getTenantsTable()
-                + " WHERE app_id = ?) AND user_id IN (" + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +")";
+                + " WHERE app_id = ?) AND user_id = ANY(?)";
 
         foundUserIds.addAll(execute(start, email_verificiation_tokens_QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
             pst.setString(2, appIdentifier.getAppId());
-            for (int i = 0; i < userIds.size(); i++) {
-                pst.setString(3 + i, userIds.get(i));
-            }
+            setStringArray(pst, 3, userIds);
         }, result -> {
             Set<String> userIdsFound = new HashSet<>();
             while (result.next()) {
@@ -554,13 +539,11 @@ public class EmailVerificationQueries {
         }));
 
         String email_verification_table_QUERY = "SELECT * FROM " + getConfig(start).getEmailVerificationTable()
-                + " WHERE app_id = ? AND user_id  IN (" + Utils.generateCommaSeperatedQuestionMarks(userIds.size()) +")";
+                + " WHERE app_id = ? AND user_id = ANY(?)";
 
         foundUserIds.addAll(execute(start, email_verification_table_QUERY, pst -> {
             pst.setString(1, appIdentifier.getAppId());
-            for (int i = 0; i < userIds.size(); i++) {
-                pst.setString(2 + i, userIds.get(i));
-            }
+            setStringArray(pst, 2, userIds);
         }, result -> {
             Set<String> userIdsFound = new HashSet<>();
             while (result.next()) {
