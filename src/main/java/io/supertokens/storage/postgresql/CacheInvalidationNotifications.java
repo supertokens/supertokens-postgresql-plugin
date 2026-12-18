@@ -107,11 +107,12 @@ public final class CacheInvalidationNotifications {
         String listenUri = config.getListenConnectionUri();
         if (listenUri != null) {
             URI uri = URI.create(listenUri);
-            if (uri.getHost() != null) {
-                host = uri.getHost();
+            ListenUriAuthority authority = ListenUriAuthority.of(uri);
+            if (authority.host != null) {
+                host = authority.host;
             }
-            if (uri.getPort() > 0) {
-                port = uri.getPort();
+            if (authority.port > 0) {
+                port = authority.port;
             }
             String path = uri.getPath();
             if (path != null && path.length() > 1) {
@@ -120,8 +121,8 @@ public final class CacheInvalidationNotifications {
             if (uri.getQuery() != null) {
                 attributes = uri.getQuery();
             }
-            if (uri.getUserInfo() != null) {
-                String[] userInfo = uri.getUserInfo().split(":", 2);
+            if (authority.userInfo != null) {
+                String[] userInfo = authority.userInfo.split(":", 2);
                 if (!userInfo[0].isEmpty()) {
                     user = userInfo[0];
                 }
@@ -152,6 +153,55 @@ public final class CacheInvalidationNotifications {
         }
         con.setAutoCommit(true);
         return con;
+    }
+
+    /**
+     * The host, port and user info of the listen URI. {@link URI} allows no {@code _} in a hostname (Docker Compose
+     * service names often have one): it then reads the authority as a registry name and reports no host, port or
+     * user info, without an error. Such an authority is split here instead, so its host is not silently replaced by
+     * the pooled connection's.
+     */
+    public static final class ListenUriAuthority {
+        public final String userInfo;
+        public final String host;
+        public final int port;
+
+        private ListenUriAuthority(String userInfo, String host, int port) {
+            this.userInfo = userInfo;
+            this.host = host;
+            this.port = port;
+        }
+
+        public static ListenUriAuthority of(URI uri) {
+            if (uri.getHost() != null || uri.getRawAuthority() == null) {
+                return new ListenUriAuthority(uri.getUserInfo(), uri.getHost(), uri.getPort());
+            }
+            String authority = uri.getRawAuthority();
+            String userInfo = null;
+            int at = authority.lastIndexOf('@');
+            if (at >= 0) {
+                userInfo = percentDecode(authority.substring(0, at));
+                authority = authority.substring(at + 1);
+            }
+            String host = authority;
+            int port = -1;
+            int colon = authority.lastIndexOf(':');
+            // a colon inside [...] belongs to an IPv6 address, which URI parses itself
+            if (colon >= 0 && authority.indexOf(']') < colon) {
+                host = authority.substring(0, colon);
+                try {
+                    port = Integer.parseInt(authority.substring(colon + 1));
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("The postgresql listen connection URI has an invalid port");
+                }
+            }
+            return new ListenUriAuthority(userInfo, host.isEmpty() ? null : host, port);
+        }
+
+        // what URI.getUserInfo() does: %XX sequences are decoded, everything else (a '+' too) stays as written
+        private static String percentDecode(String raw) {
+            return java.net.URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
+        }
     }
 
     static final class Subscription implements CacheInvalidationSubscription {
