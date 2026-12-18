@@ -27,6 +27,7 @@ import com.google.gson.JsonObject;
 import io.supertokens.pluginInterface.ConfigFieldInfo;
 import io.supertokens.pluginInterface.MigrationMode;
 import io.supertokens.pluginInterface.exceptions.InvalidConfigException;
+import io.supertokens.storage.postgresql.CacheInvalidationNotifications;
 import io.supertokens.storage.postgresql.Start;
 import org.jetbrains.annotations.TestOnly;
 import io.supertokens.storage.postgresql.annotations.*;
@@ -661,7 +662,15 @@ public class PostgreSQLConfig {
         if (!skipValidation) {
             if (postgresql_listen_connection_uri != null) {
                 try {
-                    URI ignored = URI.create(postgresql_listen_connection_uri);
+                    URI uri = URI.create(postgresql_listen_connection_uri);
+                    if (uri.isOpaque()) {
+                        // no "//" after the scheme, or no scheme at all ("host:5432", where URI takes the host
+                        // for the scheme): nothing can be read from it, and the listener would silently use the
+                        // regular connection settings for everything
+                        throw new IllegalArgumentException("opaque URI");
+                    }
+                    // the listener reads the URI on every (re)connect: what it cannot read is refused here
+                    CacheInvalidationNotifications.ListenUriAuthority.of(uri);
                 } catch (Exception e) {
                     throw new InvalidConfigException(
                             "The provided postgresql listen connection URI has an incorrect format. Please use a "

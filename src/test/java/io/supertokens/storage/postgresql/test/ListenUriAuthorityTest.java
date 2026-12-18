@@ -16,7 +16,11 @@
 
 package io.supertokens.storage.postgresql.test;
 
+import com.google.gson.JsonObject;
+import io.supertokens.pluginInterface.exceptions.InvalidConfigException;
 import io.supertokens.storage.postgresql.CacheInvalidationNotifications.ListenUriAuthority;
+import io.supertokens.storage.postgresql.config.PostgreSQLConfig;
+import io.supertokens.storage.postgresql.utils.ConfigMapper;
 import org.junit.Test;
 
 import java.net.URI;
@@ -72,5 +76,47 @@ public class ListenUriAuthorityTest {
     @Test
     public void anInvalidPortIsAnError() {
         assertThrows(IllegalArgumentException.class, () -> of("postgresql://pg_direct:abc/db"));
+    }
+
+    // The listener thread reads the URI on every (re)connect: whatever it cannot read has to be refused when the
+    // config is loaded, not there.
+
+    private static void validate(String listenUri) throws Exception {
+        JsonObject json = new JsonObject();
+        json.addProperty("postgresql_user", "test_user");
+        json.addProperty("postgresql_listen_connection_uri", listenUri);
+        ConfigMapper.mapConfig(json, PostgreSQLConfig.class).validateAndNormalise();
+    }
+
+    private static void assertRefused(String listenUri) {
+        InvalidConfigException e = assertThrows(listenUri, InvalidConfigException.class, () -> validate(listenUri));
+        assertTrue(e.getMessage(),
+                e.getMessage().startsWith("The provided postgresql listen connection URI has an incorrect format."));
+    }
+
+    @Test
+    public void aValueWithoutASchemeIsRefused() {
+        // java.net.URI reads these as opaque ("pg-direct" being the scheme): no host, port, database or attributes,
+        // so the listener would use the pooled connection's settings for everything
+        assertRefused("pg-direct:5432");
+        assertRefused("pg-direct:5432/supertokens");
+        assertRefused("localhost:5432");
+    }
+
+    @Test
+    public void anInvalidPortIsRefused() {
+        assertRefused("postgresql://pg_direct:abc/db");
+        assertRefused("postgresql://pg-direct:abc/db");
+    }
+
+    @Test
+    public void urisTheListenerCanReadAreAccepted() throws Exception {
+        validate("postgresql://listen_user:p%40ss@pg_direct:6543/supertokens?sslmode=disable");
+        validate("postgresql://pg_direct");
+        validate("postgresql://user:secret@pg-direct.internal:5433/db");
+        validate("postgresql://[::1]:5433/db");
+        // parts left out come from the regular connection settings: the host can be one of them
+        validate("postgresql:///otherdb");
+        validate("postgresql://listen_user:secret@/otherdb");
     }
 }
