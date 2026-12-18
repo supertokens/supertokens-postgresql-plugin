@@ -8,6 +8,13 @@ postgresql_config_version: 0
 # Values provided via other configs will override values provided by this config.
 # postgresql_connection_uri:
 
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: null) string value. Only needed when a connection pooler that does
+# not keep sessions (such as PgBouncer in transaction mode) sits between SuperTokens and PostgreSQL. Core instances
+# that share a database tell each other to reload cached settings over a LISTEN connection, which needs a session:
+# point this at PostgreSQL directly. Same format as postgresql_connection_uri; the parts it leaves out are taken from
+# the regular connection settings.
+# postgresql_listen_connection_uri:
+
 # (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: "localhost") string value. Specify the postgresql host url here.
 # For example:
 # - "localhost"

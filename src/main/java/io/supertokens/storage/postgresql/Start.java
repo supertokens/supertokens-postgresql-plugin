@@ -25,6 +25,8 @@ import io.supertokens.pluginInterface.*;
 import io.supertokens.pluginInterface.accountinfo.AccountInfoStorage;
 import io.supertokens.pluginInterface.authRecipe.ACCOUNT_INFO_TYPE;
 import io.supertokens.pluginInterface.authRecipe.UsersCountCacheStorage;
+import io.supertokens.pluginInterface.cacheInvalidation.CacheInvalidationListener;
+import io.supertokens.pluginInterface.cacheInvalidation.CacheInvalidationSubscription;
 import io.supertokens.pluginInterface.authRecipe.UsersCountSnapshot;
 import io.supertokens.pluginInterface.authRecipe.AuthRecipeUserInfo;
 import io.supertokens.pluginInterface.authRecipe.CanBecomePrimaryResult;
@@ -137,6 +139,7 @@ import javax.annotation.Nonnull;
 import java.lang.reflect.Field;
 import java.sql.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.execute;
@@ -157,12 +160,15 @@ public class Start
             "postgresql_database_name", "postgresql_table_schema", "postgresql_idle_connection_timeout",
             "postgresql_minimum_idle_connections", "postgresql_connection_attributes", "postgresql_connection_scheme",
             "postgresql_table_names_prefix", "postgresql_users_count_chunk_size", "postgresql_users_count_chunk_timeout",
-            "postgresql_users_count_max_duration"
+            "postgresql_users_count_max_duration", "postgresql_listen_connection_uri"
     };
     // ReentrantLock, not a monitor: see ConnectionPool.initLock. Held only while wiring loggers, but a virtual
     // thread parked on a monitor is pinned, so keep the storage-init path free of synchronized sections.
     private static final ReentrantLock appenderLock = new ReentrantLock();
     public static boolean silent = false;
+    // closed with the storage
+    private final Set<CacheInvalidationNotifications.Subscription> cacheInvalidationSubscriptions =
+            ConcurrentHashMap.newKeySet();
     private ResourceDistributor resourceDistributor = new ResourceDistributor();
     private String processId;
     private HikariLoggingAppender appender;
@@ -587,7 +593,33 @@ public class Start
 
     @Override
     public void close() {
+        for (CacheInvalidationNotifications.Subscription subscription : new ArrayList<>(
+                cacheInvalidationSubscriptions)) {
+            subscription.close();
+        }
         ConnectionPool.close(this);
+    }
+
+    @Override
+    public void publishCacheInvalidation_Transaction(TransactionConnection con, String payload)
+            throws StorageQueryException {
+        try {
+            CacheInvalidationNotifications.publish(this, (Connection) con.getConnection(), payload);
+        } catch (SQLException e) {
+            throw new StorageQueryException(e);
+        }
+    }
+
+    @Override
+    public CacheInvalidationSubscription subscribeToCacheInvalidations(CacheInvalidationListener listener) {
+        CacheInvalidationNotifications.Subscription subscription = CacheInvalidationNotifications.subscribe(this,
+                listener);
+        cacheInvalidationSubscriptions.add(subscription);
+        return subscription;
+    }
+
+    void removeCacheInvalidationSubscription(CacheInvalidationNotifications.Subscription subscription) {
+        cacheInvalidationSubscriptions.remove(subscription);
     }
 
     @Override
@@ -3386,23 +3418,38 @@ public class Start
         try {
             MultitenancyQueries.createTenantConfig(this, tenantConfig);
         } catch (StorageTransactionLogicException e) {
-            if (e.actualException instanceof PSQLException) {
-                PostgreSQLConfig config = Config.getConfig(this);
-                if (isPrimaryKeyError(((PSQLException) e.actualException).getServerErrorMessage(),
-                        config.getTenantConfigsTable())) {
-                    throw new DuplicateTenantException();
-                }
-                if (isPrimaryKeyError(((PSQLException) e.actualException).getServerErrorMessage(),
-                        config.getTenantThirdPartyProvidersTable())) {
-                    throw new DuplicateThirdPartyIdException();
-                }
-                if (isPrimaryKeyError(((PSQLException) e.actualException).getServerErrorMessage(),
-                        config.getTenantThirdPartyProviderClientsTable())) {
-                    throw new DuplicateClientTypeException();
-                }
-            }
-            throw new StorageQueryException(e.actualException);
+            throw toCreateTenantException(e.actualException);
         }
+    }
+
+    @Override
+    public void createTenant_Transaction(TransactionConnection con, TenantConfig tenantConfig)
+            throws DuplicateTenantException, StorageQueryException, DuplicateThirdPartyIdException,
+            DuplicateClientTypeException {
+        try {
+            MultitenancyQueries.createTenantConfig_Transaction(this, (Connection) con.getConnection(), tenantConfig);
+        } catch (SQLException e) {
+            throw toCreateTenantException(e);
+        }
+    }
+
+    // Translates a failed tenant config insert into the exception the interface declares for it.
+    private StorageQueryException toCreateTenantException(Exception e)
+            throws DuplicateTenantException, DuplicateThirdPartyIdException, DuplicateClientTypeException {
+        if (e instanceof PSQLException) {
+            PostgreSQLConfig config = Config.getConfig(this);
+            ServerErrorMessage serverMessage = ((PSQLException) e).getServerErrorMessage();
+            if (isPrimaryKeyError(serverMessage, config.getTenantConfigsTable())) {
+                throw new DuplicateTenantException();
+            }
+            if (isPrimaryKeyError(serverMessage, config.getTenantThirdPartyProvidersTable())) {
+                throw new DuplicateThirdPartyIdException();
+            }
+            if (isPrimaryKeyError(serverMessage, config.getTenantThirdPartyProviderClientsTable())) {
+                throw new DuplicateClientTypeException();
+            }
+        }
+        return new StorageQueryException(e);
     }
 
     @Override
@@ -3511,6 +3558,31 @@ public class Start
     @Override
     public boolean deleteConnectionUriDomainInfoInBaseStorage(String connectionUriDomain) throws StorageQueryException {
         return deleteTenantInfoInBaseStorage(new TenantIdentifier(connectionUriDomain, null, null));
+    }
+
+    @Override
+    public boolean deleteTenantInfoInBaseStorage_Transaction(TransactionConnection con,
+                                                             TenantIdentifier tenantIdentifier)
+            throws StorageQueryException {
+        try {
+            return MultitenancyQueries.deleteTenantConfig_Transaction(this, (Connection) con.getConnection(),
+                    tenantIdentifier);
+        } catch (SQLException e) {
+            throw new StorageQueryException(e);
+        }
+    }
+
+    @Override
+    public boolean deleteAppInfoInBaseStorage_Transaction(TransactionConnection con, AppIdentifier appIdentifier)
+            throws StorageQueryException {
+        return deleteTenantInfoInBaseStorage_Transaction(con, appIdentifier.getAsPublicTenantIdentifier());
+    }
+
+    @Override
+    public boolean deleteConnectionUriDomainInfoInBaseStorage_Transaction(TransactionConnection con,
+                                                                          String connectionUriDomain)
+            throws StorageQueryException {
+        return deleteTenantInfoInBaseStorage_Transaction(con, new TenantIdentifier(connectionUriDomain, null, null));
     }
 
     @Override
@@ -5072,11 +5144,31 @@ public class Start
 
 
 
+    /**
+     * Connections to {@code dbname}, except the cache invalidation LISTEN connections, which are not part of any
+     * pool. See {@link #getDbCacheInvalidationListenerCount(String)} for those.
+     */
     @TestOnly
     public int getDbActivityCount(String dbname) throws SQLException, StorageQueryException {
-        String QUERY = "SELECT COUNT(*) as c FROM pg_stat_activity WHERE datname = ?;";
+        String QUERY = "SELECT COUNT(*) as c FROM pg_stat_activity WHERE datname = ? AND application_name <> ?;";
         return execute(this, QUERY, pst -> {
             pst.setString(1, dbname);
+            pst.setString(2, CacheInvalidationNotifications.LISTEN_APPLICATION_NAME);
+        }, result -> {
+            if (result.next()) {
+                return result.getInt("c");
+            }
+            return -1;
+        });
+    }
+
+    /** Cache invalidation LISTEN connections to {@code dbname}. */
+    @TestOnly
+    public int getDbCacheInvalidationListenerCount(String dbname) throws SQLException, StorageQueryException {
+        String QUERY = "SELECT COUNT(*) as c FROM pg_stat_activity WHERE datname = ? AND application_name = ?;";
+        return execute(this, QUERY, pst -> {
+            pst.setString(1, dbname);
+            pst.setString(2, CacheInvalidationNotifications.LISTEN_APPLICATION_NAME);
         }, result -> {
             if (result.next()) {
                 return result.getInt("c");
