@@ -63,7 +63,9 @@ public interface QueryExecutorTemplate {
                     pst.executeBatch();
                 }
             }
-            pst.executeBatch(); //for the possible remaining ones
+            if (counter % 100 != 0) {
+                pst.executeBatch();
+            }
         } catch (SQLException e) {
             throw withSchemaMismatchHint(e);
         }

@@ -89,6 +89,45 @@ postgresql_config_version: 0
 # count; it stops between statements once exceeded and fails. 0 means no limit.
 # postgresql_users_count_max_duration:
 
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 5000) long value. Maximum number of milliseconds to wait for a connection from the pool before throwing an exception. Must be >= 250.
+# postgresql_connection_timeout_ms:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 1800000) long value. Maximum lifetime in milliseconds of a connection in the pool. 0 disables max lifetime; non-zero values must be >= 30000.
+# postgresql_max_lifetime_ms:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 120000) long value. Interval in milliseconds at which HikariCP tests idle connections to keep them alive. 0 disables keepalive; non-zero values must be >= 30000 and less than postgresql_max_lifetime_ms.
+# postgresql_keepalive_time_ms:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 0) long value. Milliseconds a connection can be out of the pool before logging a possible leak warning. 0 disables leak detection; non-zero values must be >= 2000.
+# postgresql_leak_detection_threshold_ms:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 10) integer value. TCP socket connect timeout in seconds for PostgreSQL connections. 0 disables the timeout.
+# postgresql_connect_timeout_sec:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 60) integer value. Socket read timeout in seconds for PostgreSQL queries. 0 disables the timeout.
+# postgresql_socket_timeout_sec:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 0) integer value. Server-side PostgreSQL statement_timeout in milliseconds applied to each session via connection options. 0 uses the server default.
+# postgresql_statement_timeout_ms:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 1) integer value. Number of executions before pgjdbc promotes a query to a server-side prepared statement. 1 prepares on first execution; 0 disables server-side prepared statements (useful for older PgBouncer transaction pooling).
+# postgresql_prepare_threshold:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 512) integer value. Maximum number of prepared statements cached per PostgreSQL connection in pgjdbc. 0 disables the cache.
+# postgresql_prepared_statement_cache_queries:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 10) integer value. Maximum memory in MiB for the per-connection prepared statement cache in pgjdbc. 0 disables the cache.
+# postgresql_prepared_statement_cache_size_mib:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: true) boolean value. Enable pgjdbc reWriteBatchedInserts optimization to collapse batched INSERT statements into multi-value inserts.
+# postgresql_rewrite_batched_inserts:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: "supertokens-core") string value. PostgreSQL application_name reported in pg_stat_activity for connections opened by this pool.
+# postgresql_application_name:
+
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: false) boolean value. Register HikariCP JMX MBeans (HikariPoolMXBean and HikariConfigMXBean) for JMX monitoring.
+# postgresql_register_jmx_mbeans:
+
 # (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: "LEGACY") string value. Migration mode for all_auth_recipe_users
 # table deprecation. Values: LEGACY, DUAL_WRITE_READ_OLD, DUAL_WRITE_READ_NEW, MIGRATED
 # migration_mode:
