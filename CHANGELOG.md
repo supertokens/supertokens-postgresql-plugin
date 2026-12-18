@@ -14,6 +14,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Adds `postgresql_listen_connection_uri`, for deployments with a connection pooler that does not keep sessions
   (such as PgBouncer in transaction mode) in front of PostgreSQL.
 
+## [10.3.3]
+
+- Docker image: bundled JRE on aarch64 updated from Temurin 21.0.13 to 21.0.13.1, the same build as x64.
+
 ## [10.3.2]
 
 - Fixes SAML logins without a `state` failing on databases set up with `migration-scripts/v9.3.0.sql`, which

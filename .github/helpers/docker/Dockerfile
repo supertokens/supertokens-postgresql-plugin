@@ -8,7 +8,7 @@ RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "amd64" ]; then \
         JRE=jre-21.0.13.1; ZIP=$JRE-linux.zip; \
     elif [ "$ARCH" = "arm64" ]; then \
-        JRE=jre-21.0.13; ZIP=$JRE-linux-aarch.zip; \
+        JRE=jre-21.0.13.1; ZIP=$JRE-linux-aarch.zip; \
     else \
         echo "Unsupported architecture: $ARCH" && exit 1; \
     fi && \
