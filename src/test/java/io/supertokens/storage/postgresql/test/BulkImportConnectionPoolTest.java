@@ -118,6 +118,7 @@ public class BulkImportConnectionPoolTest {
         waitForBulkImportBackends(live, 0);
         // and the live pool was never touched
         assertEquals(10, live.getDbActivityCount(DatabaseTestHelper.getCurrentTestDatabase()));
+        assertEquals(1, live.getDbCacheInvalidationListenerCount(DatabaseTestHelper.getCurrentTestDatabase()));
 
         process.kill();
         assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
