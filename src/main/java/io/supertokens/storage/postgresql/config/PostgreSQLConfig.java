@@ -178,8 +178,8 @@ public class PostgreSQLConfig {
     @EnvName("POSTGRESQL_CONNECTION_ATTRIBUTES")
     @ConnectionPoolProperty
     @DashboardInfo(description = "The connection attributes of the PostgreSQL database.",
-            defaultValue = "\"allowPublicKeyRetrieval=true\"", isOptional = true)
-    private String postgresql_connection_attributes = "allowPublicKeyRetrieval=true";
+            defaultValue = "\"\"", isOptional = true)
+    private String postgresql_connection_attributes = "";
 
     @EnvName("POSTGRESQL_CONNECTION_SCHEME")
     @ConnectionPoolProperty
@@ -202,6 +202,124 @@ public class PostgreSQLConfig {
                     " will be same as the connection pool size.",
             defaultValue = "null", isOptional = true, isEditable = true)
     private Integer postgresql_minimum_idle_connections = null;
+
+    @EnvName("POSTGRESQL_CONNECTION_TIMEOUT_MS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Maximum number of milliseconds to wait for a connection from the pool before throwing " +
+                    "an exception. Must be >= 250.",
+            defaultValue = "5000", isOptional = true, isEditable = true)
+    private long postgresql_connection_timeout_ms = 5000L;
+
+    @EnvName("POSTGRESQL_MAX_LIFETIME_MS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Maximum lifetime in milliseconds of a connection in the pool. 0 disables max lifetime; " +
+                    "non-zero values must be >= 30000.",
+            defaultValue = "1800000", isOptional = true, isEditable = true)
+    private long postgresql_max_lifetime_ms = 1800000L;
+
+    @EnvName("POSTGRESQL_KEEPALIVE_TIME_MS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Interval in milliseconds at which HikariCP tests idle connections to keep them alive. " +
+                    "0 disables keepalive; non-zero values must be >= 30000 and less than " +
+                    "postgresql_max_lifetime_ms.",
+            defaultValue = "120000", isOptional = true, isEditable = true)
+    private long postgresql_keepalive_time_ms = 120000L;
+
+    @EnvName("POSTGRESQL_LEAK_DETECTION_THRESHOLD_MS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Milliseconds a connection can be out of the pool before logging a possible leak " +
+                    "warning. 0 disables leak detection; non-zero values must be >= 2000.",
+            defaultValue = "0", isOptional = true, isEditable = true)
+    private long postgresql_leak_detection_threshold_ms = 0L;
+
+    @EnvName("POSTGRESQL_CONNECT_TIMEOUT_SEC")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "TCP socket connect timeout in seconds for PostgreSQL connections. 0 disables the " +
+                    "timeout.",
+            defaultValue = "10", isOptional = true, isEditable = true)
+    private int postgresql_connect_timeout_sec = 10;
+
+    @EnvName("POSTGRESQL_SOCKET_TIMEOUT_SEC")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Socket read timeout in seconds for PostgreSQL queries. 0 disables the timeout.",
+            defaultValue = "60", isOptional = true, isEditable = true)
+    private int postgresql_socket_timeout_sec = 60;
+
+    @EnvName("POSTGRESQL_STATEMENT_TIMEOUT_MS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Server-side PostgreSQL statement_timeout in milliseconds applied to each session via " +
+                    "connection options. 0 uses the server default.",
+            defaultValue = "0", isOptional = true, isEditable = true)
+    private int postgresql_statement_timeout_ms = 0;
+
+    @EnvName("POSTGRESQL_PREPARE_THRESHOLD")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Number of executions before pgjdbc promotes a query to a server-side prepared " +
+                    "statement. 1 prepares on first execution; 0 disables server-side prepared statements " +
+                    "(useful for older PgBouncer transaction pooling).",
+            defaultValue = "1", isOptional = true, isEditable = true)
+    private int postgresql_prepare_threshold = 1;
+
+    @EnvName("POSTGRESQL_PREPARED_STATEMENT_CACHE_QUERIES")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Maximum number of prepared statements cached per PostgreSQL connection in pgjdbc. " +
+                    "0 disables the cache.",
+            defaultValue = "512", isOptional = true, isEditable = true)
+    private int postgresql_prepared_statement_cache_queries = 512;
+
+    @EnvName("POSTGRESQL_PREPARED_STATEMENT_CACHE_SIZE_MIB")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Maximum memory in MiB for the per-connection prepared statement cache in pgjdbc. " +
+                    "0 disables the cache.",
+            defaultValue = "10", isOptional = true, isEditable = true)
+    private int postgresql_prepared_statement_cache_size_mib = 10;
+
+    @EnvName("POSTGRESQL_REWRITE_BATCHED_INSERTS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Enable pgjdbc reWriteBatchedInserts optimization to collapse batched INSERT statements " +
+                    "into multi-value inserts.",
+            defaultValue = "true", isOptional = true, isEditable = true)
+    private boolean postgresql_rewrite_batched_inserts = true;
+
+    @EnvName("POSTGRESQL_APPLICATION_NAME")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "PostgreSQL application_name reported in pg_stat_activity for connections opened by " +
+                    "this pool.",
+            defaultValue = "\"supertokens-core\"", isOptional = true, isEditable = true)
+    private String postgresql_application_name = "supertokens-core";
+
+    @EnvName("POSTGRESQL_REGISTER_JMX_MBEANS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(
+            description = "Register HikariCP JMX MBeans (HikariPoolMXBean and HikariConfigMXBean) for JMX " +
+                    "monitoring.",
+            defaultValue = "false", isOptional = true, isEditable = true)
+    private boolean postgresql_register_jmx_mbeans = false;
 
 
     @EnvName("POSTGRESQL_USERS_COUNT_CHUNK_SIZE")
@@ -398,6 +516,21 @@ public class PostgreSQLConfig {
         this.parsedMigrationMode = null; // force re-parse on next read
     }
 
+    // Computed-once cache for getMetricPoolName(), which reads like a per-query hot path (the query
+    // executor tags every span/metric with it) but behind the volatile read is reflection over declared
+    // fields plus two SHA-256 digests. Populated lazily on the first call after the config has been
+    // validated, and never invalidated — it doesn't need to be, because the entire PostgreSQLConfig
+    // instance is reconstructed on every tenant-config refresh (see parsedMigrationMode above), so a new
+    // instance starts with cachedMetricPoolName = null and re-derives on first use. While the config is
+    // still being normalised the value is computed on the fly and deliberately NOT cached:
+    // validateAndNormalise mutates the very fields the name is derived from, so caching mid-normalisation
+    // could freeze a premature digest.
+    //
+    // transient so Gson skips it in getValidFields() / getConfigFieldsInfoForDashboard.
+    // volatile so concurrent readers see the publication done by the first computer.
+    @IgnoreForAnnotationCheck
+    private transient volatile String cachedMetricPoolName = null;
+
     public String getUsersTable() {
         return addSchemaAndPrefixToTableName("all_auth_recipe_users");
     }
@@ -492,6 +625,58 @@ public class PostgreSQLConfig {
 
     public Integer getMinimumIdleConnections() {
         return postgresql_minimum_idle_connections;
+    }
+
+    public long getConnectionTimeoutMs() {
+        return postgresql_connection_timeout_ms;
+    }
+
+    public long getMaxLifetimeMs() {
+        return postgresql_max_lifetime_ms;
+    }
+
+    public long getKeepaliveTimeMs() {
+        return postgresql_keepalive_time_ms;
+    }
+
+    public long getLeakDetectionThresholdMs() {
+        return postgresql_leak_detection_threshold_ms;
+    }
+
+    public int getConnectTimeoutSec() {
+        return postgresql_connect_timeout_sec;
+    }
+
+    public int getSocketTimeoutSec() {
+        return postgresql_socket_timeout_sec;
+    }
+
+    public int getStatementTimeoutMs() {
+        return postgresql_statement_timeout_ms;
+    }
+
+    public int getPrepareThreshold() {
+        return postgresql_prepare_threshold;
+    }
+
+    public int getPreparedStatementCacheQueries() {
+        return postgresql_prepared_statement_cache_queries;
+    }
+
+    public int getPreparedStatementCacheSizeMiB() {
+        return postgresql_prepared_statement_cache_size_mib;
+    }
+
+    public boolean isRewriteBatchedInserts() {
+        return postgresql_rewrite_batched_inserts;
+    }
+
+    public String getApplicationName() {
+        return postgresql_application_name;
+    }
+
+    public boolean isRegisterJmxMbeans() {
+        return postgresql_register_jmx_mbeans;
     }
 
 
@@ -699,6 +884,55 @@ public class PostgreSQLConfig {
                             "'. Must be one of: LEGACY, DUAL_WRITE_READ_OLD, DUAL_WRITE_READ_NEW, MIGRATED");
                 }
             }
+
+            if (postgresql_connection_timeout_ms < 250) {
+                throw new InvalidConfigException("'postgresql_connection_timeout_ms' must be >= 250");
+            }
+
+            if (postgresql_max_lifetime_ms < 0 ||
+                    (postgresql_max_lifetime_ms > 0 && postgresql_max_lifetime_ms < 30000)) {
+                throw new InvalidConfigException("'postgresql_max_lifetime_ms' must be 0 or >= 30000");
+            }
+
+            if (postgresql_keepalive_time_ms < 0 ||
+                    (postgresql_keepalive_time_ms > 0 && postgresql_keepalive_time_ms < 30000)) {
+                throw new InvalidConfigException("'postgresql_keepalive_time_ms' must be 0 or >= 30000");
+            }
+
+            if (postgresql_keepalive_time_ms > 0 && postgresql_max_lifetime_ms > 0 &&
+                    postgresql_keepalive_time_ms >= postgresql_max_lifetime_ms) {
+                throw new InvalidConfigException(
+                        "'postgresql_keepalive_time_ms' must be less than 'postgresql_max_lifetime_ms'");
+            }
+
+            if (postgresql_leak_detection_threshold_ms < 0 ||
+                    (postgresql_leak_detection_threshold_ms > 0 && postgresql_leak_detection_threshold_ms < 2000)) {
+                throw new InvalidConfigException("'postgresql_leak_detection_threshold_ms' must be 0 or >= 2000");
+            }
+
+            if (postgresql_connect_timeout_sec < 0) {
+                throw new InvalidConfigException("'postgresql_connect_timeout_sec' must be >= 0");
+            }
+
+            if (postgresql_socket_timeout_sec < 0) {
+                throw new InvalidConfigException("'postgresql_socket_timeout_sec' must be >= 0");
+            }
+
+            if (postgresql_statement_timeout_ms < 0) {
+                throw new InvalidConfigException("'postgresql_statement_timeout_ms' must be >= 0");
+            }
+
+            if (postgresql_prepare_threshold < 0) {
+                throw new InvalidConfigException("'postgresql_prepare_threshold' must be >= 0");
+            }
+
+            if (postgresql_prepared_statement_cache_queries < 0) {
+                throw new InvalidConfigException("'postgresql_prepared_statement_cache_queries' must be >= 0");
+            }
+
+            if (postgresql_prepared_statement_cache_size_mib < 0) {
+                throw new InvalidConfigException("'postgresql_prepared_statement_cache_size_mib' must be >= 0");
+            }
         }
 
         // migration_mode participates in the connectionPoolId (see the field annotation). Normalise
@@ -717,11 +951,7 @@ public class PostgreSQLConfig {
                 URI uri = URI.create(postgresql_connection_uri);
                 String query = uri.getQuery();
                 if (query != null) {
-                    if (query.contains("allowPublicKeyRetrieval=")) {
-                        postgresql_connection_attributes = query;
-                    } else {
-                        postgresql_connection_attributes = query + "&allowPublicKeyRetrieval=true";
-                    }
+                    postgresql_connection_attributes = query;
                 }
             }
 
@@ -816,6 +1046,14 @@ public class PostgreSQLConfig {
 
         { // postgresql_connection_scheme
             postgresql_connection_scheme = postgresql_connection_scheme.trim();
+        }
+
+        { // postgresql_application_name
+            if (postgresql_application_name == null || postgresql_application_name.trim().isEmpty()) {
+                postgresql_application_name = "supertokens-core";
+            } else {
+                postgresql_application_name = postgresql_application_name.trim();
+            }
         }
 
         { // postgresql_host
@@ -920,19 +1158,61 @@ public class PostgreSQLConfig {
         return userPoolId.toString();
     }
 
-    private static String hashPassword(String password) {
+    private static String sha256Hex(String input, int bytes) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(password.getBytes(StandardCharsets.UTF_8));
+            byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder();
-            // 12 hex chars (48 bits) is ample to keep distinct credentials in distinct pools
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < bytes; i++) {
                 hex.append(String.format("%02x", hash[i]));
             }
             return hex.toString();
         } catch (NoSuchAlgorithmException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private static String hashPassword(String password) {
+        // 12 hex chars (48 bits) is ample to keep distinct credentials in distinct pools
+        return sha256Hex(password, 6);
+    }
+
+    private static String shortHash(String input) {
+        // 8 lowercase hex chars (32 bits) keep the metric pool name short while remaining
+        // collision-free for any realistic number of pools inside one JVM.
+        return sha256Hex(input, 4);
+    }
+
+    private static String sanitizePoolNameSegment(String value) {
+        if (value == null || value.isEmpty()) {
+            return "_";
+        }
+        // HikariCP rejects ':' in poolName when JMX is enabled, and javax.management.ObjectName
+        // rejects ',', '=', '*', '?', '"', and control characters in unquoted values.
+        return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    /**
+     * A short, low-cardinality, JMX-safe and secret-free pool name for Hikari log lines, metrics and JMX:
+     * {@code "pg-<database>.<schema>-<8 hex chars>"}. Unlike {@link #getUserPoolId()} and
+     * {@link #getConnectionPoolId()} — which must stay verbatim for StorageLayer deduplication —
+     * this name is meant to be human-readable and JMX-safe (no colons or ObjectName metacharacters), so
+     * everything identifying (user, password, URI attributes) is folded into a SHA-256 digest instead of
+     * being included. The digest input is the full {@code userPoolId~connectionPoolId} pair, so two pools
+     * that differ in any pool or user config still get distinct names, preventing JMX MBean collisions.
+     */
+    public String getMetricPoolName() {
+        String cached = cachedMetricPoolName;
+        if (cached != null) {
+            return cached;
+        }
+        String computed = "pg-" + sanitizePoolNameSegment(postgresql_database_name) + "."
+                + sanitizePoolNameSegment(postgresql_table_schema) + "-"
+                + shortHash(getUserPoolId() + "~" + getConnectionPoolId());
+        if (isValidAndNormalised) {
+            cachedMetricPoolName = computed;
+        }
+        return computed;
     }
 
     public String getConnectionPoolId() {

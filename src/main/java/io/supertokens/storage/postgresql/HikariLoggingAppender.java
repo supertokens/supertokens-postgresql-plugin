@@ -25,8 +25,10 @@ import ch.qos.logback.core.LogbackException;
 import ch.qos.logback.core.filter.Filter;
 import ch.qos.logback.core.spi.FilterReply;
 import ch.qos.logback.core.status.Status;
+import io.supertokens.pluginInterface.LOG_LEVEL;
 import io.supertokens.pluginInterface.multitenancy.TenantIdentifier;
 import io.supertokens.pluginInterface.opentelemetry.OtelProvider;
+import io.supertokens.storage.postgresql.config.Config;
 import io.supertokens.storage.postgresql.output.Logging;
 import io.supertokens.storage.postgresql.utils.Utils;
 
@@ -145,7 +147,27 @@ public class HikariLoggingAppender implements Appender<ILoggingEvent> {
         } else {
             Logging.debug(start, event.getFormattedMessage());
         }
-        appendToOtel(event);
+        if (shouldSendToOtel(event)) {
+            appendToOtel(event);
+        }
+    }
+
+    /**
+     * INFO and above always go to OTel; DEBUG events (Hikari emits verbose per-interval pool stats at
+     * DEBUG) only go when the core's {@code log_level} actually includes DEBUG, so they don't flood OTel
+     * logs at the default INFO level. If the config is not loaded yet (e.g. a Hikari log fires during
+     * very early startup), DEBUG events are dropped rather than risking an IllegalStateException.
+     */
+    private boolean shouldSendToOtel(ILoggingEvent event) {
+        if (event.getLevel().isGreaterOrEqual(Level.INFO)) {
+            return true;
+        }
+        try {
+            return Config.getLogLevels(start).contains(LOG_LEVEL.DEBUG);
+        } catch (IllegalStateException e) {
+            // Config.loadConfig() not called yet for this storage
+            return false;
+        }
     }
 
     private void appendToOtel(ILoggingEvent event) {
