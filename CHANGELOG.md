@@ -7,6 +7,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [10.5.0]
+
+- `initStorage` supports `StorageInitMode.READ_ONLY`: the storage creates its connection pool and nothing else. It
+  runs neither the schema statements nor the tenant registration, so a core in read-only mode can start on a database
+  that refuses writes, such as a read-only replica. The connections of the pool refuse writes themselves, so that a
+  core in read-only mode cannot write also when it is pointed at a database that accepts them. `READ_WRITE` and the
+  two-argument `initStorage` are unchanged. Needs a plugin interface that has `StorageInitMode`.
+- Adds `SessionSQLStorage.getSessionInfo`: what `getSessionInfo_Transaction` returns, read in one transaction that
+  only reads and does not lock the session row, for a core in read-only mode. `getSessionInfo_Transaction` is
+  unchanged.
+- A storage initialised with `READ_ONLY` opens no connection for the cache invalidation notifications: the database
+  of such a core is a replica's as a rule, which passes none on, and a PostgreSQL replica does not allow `LISTEN`.
+- On the connections of such a storage, a statement that gets no answer from the database for 10 seconds fails
+  (60 seconds on any other). A core in read-only mode answers a request it cannot read the database for with 503
+  and `Retry-After`, so a replica that hangs must not hold each request for a minute.
+
 ## [10.4.0]
 
 - Core instances that share a database tell each other to reload cached settings over PostgreSQL LISTEN/NOTIFY

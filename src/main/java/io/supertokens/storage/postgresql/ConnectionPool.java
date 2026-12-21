@@ -19,6 +19,7 @@ package io.supertokens.storage.postgresql;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.supertokens.pluginInterface.StorageInitMode;
 import io.supertokens.pluginInterface.exceptions.DbInitException;
 import io.supertokens.pluginInterface.exceptions.StorageQueryException;
 import io.supertokens.storage.postgresql.config.Config;
@@ -38,6 +39,11 @@ import java.util.concurrent.locks.ReentrantLock;
 public class ConnectionPool extends ResourceDistributor.SingletonResource {
 
     private static final String RESOURCE_KEY = "io.supertokens.storage.postgresql.ConnectionPool";
+
+    // Seconds a statement waits for the database to answer, on a connection of a core that is not in read-only mode.
+    private static final int SOCKET_TIMEOUT_SECONDS = 60;
+    // The same on a connection of a core in read-only mode (see StorageInitMode#READ_ONLY).
+    private static final int SOCKET_TIMEOUT_SECONDS_IN_READ_ONLY_MODE = 10;
     // volatile: getConnection() checks it for null outside initLock (a racy read before this change too)
     private volatile HikariDataSource hikariDataSource;
     private final Start start;
@@ -72,7 +78,8 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         }
 
         PostgreSQLConfig userConfig = Config.getConfig(start);
-        HikariConfig config = newHikariConfig(userConfig, start.getUserPoolId() + "~" + start.getConnectionPoolId());
+        HikariConfig config = newHikariConfig(userConfig, start.getUserPoolId() + "~" + start.getConnectionPoolId(),
+                start.getInitMode() == StorageInitMode.READ_ONLY);
         config.setMaximumPoolSize(userConfig.getConnectionPoolSize());
         if (userConfig.getMinimumIdleConnections() != null) {
             config.setMinimumIdle(userConfig.getMinimumIdleConnections());
@@ -103,8 +110,10 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
      * {@code userConfig}: JDBC URL, credentials, driver properties, connection-init SQL and timeouts. Pool
      * sizing is deliberately left to the caller — the live pool sizes itself from the user config, while the
      * bulk import pool ({@link BulkImportConnectionPool}) is sized by the import parallelism.
+     *
+     * @param readOnly whether the connections refuse writes: see {@link StorageInitMode#READ_ONLY}
      */
-    static HikariConfig newHikariConfig(PostgreSQLConfig userConfig, String poolName) {
+    static HikariConfig newHikariConfig(PostgreSQLConfig userConfig, String poolName, boolean readOnly) {
         HikariConfig config = new HikariConfig();
         config.setDriverClassName("org.postgresql.Driver");
 
@@ -141,9 +150,19 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         config.addDataSourceProperty("prepStmtCacheSize", "250");
         config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
         config.addDataSourceProperty("tcpKeepAlive", "true");
-        config.addDataSourceProperty("socketTimeout", "60");
-        config.setConnectionInitSql(
-                "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        // How long a statement waits for the database to answer before the connection is dropped. A core in
+        // read-only mode answers a request whose database does not answer in time with 503 and Retry-After, so for
+        // it the wait is short: with a replica that hangs, every request would otherwise hold its thread and a
+        // connection of the pool for a minute, and all of them would reach the replica at once when it answers.
+        config.addDataSourceProperty("socketTimeout",
+                String.valueOf(readOnly ? SOCKET_TIMEOUT_SECONDS_IN_READ_ONLY_MODE : SOCKET_TIMEOUT_SECONDS));
+        // One statement, because Hikari runs it as it hands out each new connection. READ ONLY sets the session's
+        // default to read-only transactions, so every statement on the connection that writes fails at the
+        // database. The core that asks for this (see Storage.initStorage with READ_ONLY) does not write, and this
+        // makes sure of it also on a database that would accept the write. Only a statement that asks for a
+        // read-write transaction itself gets through, and the core sends none.
+        config.setConnectionInitSql("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED"
+                + (readOnly ? ", READ ONLY" : ""));
         // TODO: set maxLifetimeValue to lesser than 10 mins so that the following error doesnt happen:
         // io.supertokens.storage.postgresql.HikariLoggingAppender.doAppend(HikariLoggingAppender.java:117) |
         // SuperTokens

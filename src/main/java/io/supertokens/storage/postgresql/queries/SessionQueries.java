@@ -165,38 +165,38 @@ public class SessionQueries {
     public static SessionInfo getSessionInfo_Transaction(Start start, Connection con, TenantIdentifier tenantIdentifier,
                                                          String sessionHandle)
             throws SQLException, StorageQueryException {
+        return getSessionInfo(start, con, tenantIdentifier, sessionHandle, userIdTableOf(start), true);
+    }
+
+    /**
+     * The same as {@link #getSessionInfo_Transaction}, for a caller whose transaction does not lock the session row:
+     * one that only reads, as a core in read-only mode does (see {@code Start.getSessionInfo}). All of it runs on
+     * the caller's transaction, so it is one snapshot.
+     */
+    public static SessionInfo getSessionInfo_WithoutLock(Start start, Connection con, TenantIdentifier tenantIdentifier,
+                                                         String sessionHandle)
+            throws SQLException, StorageQueryException {
+        return getSessionInfo(start, con, tenantIdentifier, sessionHandle, userIdTableOf(start), false);
+    }
+
+    private static String userIdTableOf(Start start) throws SQLException, StorageQueryException {
         if (Config.getConfig(start).getMigrationMode().readsFromNewTables()) {
-            return getSessionInfo_Transaction_new(start, con, tenantIdentifier, sessionHandle);
+            return getConfig(start).getAppIdToUserIdTable();
         }
-        return getSessionInfo_Transaction_legacy(start, con, tenantIdentifier, sessionHandle);
+        return getConfig(start).getUsersTable();
     }
 
-    private static SessionInfo getSessionInfo_Transaction_legacy(Start start, Connection con,
-                                                                  TenantIdentifier tenantIdentifier,
-                                                                  String sessionHandle)
-            throws SQLException, StorageQueryException {
-        return getSessionInfo_Transaction_impl(start, con, tenantIdentifier, sessionHandle,
-                getConfig(start).getUsersTable());
-    }
-
-    private static SessionInfo getSessionInfo_Transaction_new(Start start, Connection con,
-                                                               TenantIdentifier tenantIdentifier,
-                                                               String sessionHandle)
-            throws SQLException, StorageQueryException {
-        return getSessionInfo_Transaction_impl(start, con, tenantIdentifier, sessionHandle,
-                getConfig(start).getAppIdToUserIdTable());
-    }
-
-    private static SessionInfo getSessionInfo_Transaction_impl(Start start, Connection con,
-                                                                TenantIdentifier tenantIdentifier,
-                                                                String sessionHandle, String userIdTable)
+    // lockRow: with "FOR UPDATE", for a refresh that may update the session after reading it. A transaction that
+    // refuses writes refuses the lock as well, so a caller that only reads asks for the row without it.
+    private static SessionInfo getSessionInfo(Start start, Connection con, TenantIdentifier tenantIdentifier,
+                                              String sessionHandle, String userIdTable, boolean lockRow)
             throws SQLException, StorageQueryException {
         String QUERY =
                 "SELECT session_handle, user_id, refresh_token_hash_2, session_data, " +
                         "expires_at, created_at_time, jwt_user_payload, use_static_key, " +
                         "prev_refresh_token_hash_2, refresh_token_rotated_at FROM " +
                         getConfig(start).getSessionInfoTable()
-                        + " WHERE app_id = ? AND tenant_id = ? AND session_handle = ? FOR UPDATE";
+                        + " WHERE app_id = ? AND tenant_id = ? AND session_handle = ?" + (lockRow ? " FOR UPDATE" : "");
         SessionInfo sessionInfo = execute(con, QUERY, pst -> {
             pst.setString(1, tenantIdentifier.getAppId());
             pst.setString(2, tenantIdentifier.getTenantId());
