@@ -160,7 +160,7 @@ public class Start
             "postgresql_database_name", "postgresql_table_schema", "postgresql_idle_connection_timeout",
             "postgresql_minimum_idle_connections", "postgresql_connection_attributes", "postgresql_connection_scheme",
             "postgresql_table_names_prefix", "postgresql_users_count_chunk_size", "postgresql_users_count_chunk_timeout",
-            "postgresql_users_count_max_duration", "postgresql_listen_connection_uri"
+            "postgresql_users_count_max_duration", "postgresql_listen_connection_uri", "postgresql_hikari_log_level"
     };
     // ReentrantLock, not a monitor: see ConnectionPool.initLock. Held only while wiring loggers, but a virtual
     // thread parked on a monitor is pinned, so keep the storage-init path free of synchronized sections.
@@ -244,6 +244,10 @@ public class Start
     public void loadConfig(JsonObject configJson, Set<LOG_LEVEL> logLevels, TenantIdentifier tenantIdentifier)
             throws InvalidConfigException {
         Config.loadConfig(this, configJson, logLevels, tenantIdentifier);
+        if (tenantIdentifier.equals(TenantIdentifier.BASE_TENANT)) {
+            HikariLoggingAppender.setConfiguredLevel(Config.getConfig(this).getHikariLogLevel());
+        }
+        HikariLoggingAppender.applyLogLevels(logLevels);
     }
 
     @Override
@@ -283,7 +287,7 @@ public class Start
              * nothing will be handling logging and hikari's logs would not be outputed
              * anywhere.
              */
-            final Logger infoLog = (Logger) LoggerFactory.getLogger("com.zaxxer.hikari");
+            final Logger infoLog = (Logger) LoggerFactory.getLogger(HikariLoggingAppender.HIKARI_LOGGER_NAME);
             appender = new HikariLoggingAppender(this);
             appender.setOtelProvider(otelProvider);
             if (infoLog.getAppender(HikariLoggingAppender.NAME) == null) {
@@ -303,7 +307,7 @@ public class Start
             try {
                 Logging.stopLogging(this);
 
-                final Logger infoLog = (Logger) LoggerFactory.getLogger("com.zaxxer.hikari");
+                final Logger infoLog = (Logger) LoggerFactory.getLogger(HikariLoggingAppender.HIKARI_LOGGER_NAME);
                 if (infoLog.getAppender(HikariLoggingAppender.NAME) != null) {
                     infoLog.detachAppender(HikariLoggingAppender.NAME);
                 }
@@ -4174,6 +4178,7 @@ public class Start
     @Override
     public void setLogLevels(Set<LOG_LEVEL> logLevels) {
         Config.setLogLevels(this, logLevels);
+        HikariLoggingAppender.applyLogLevels(logLevels);
     }
 
     @TestOnly
