@@ -98,6 +98,11 @@ postgresql_config_version: 0
 # count; it stops between statements once exceeded and fails. 0 means no limit.
 # postgresql_users_count_max_duration:
 
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: "INFO") string value. Logging level for HikariCP, the connection pool.
+# Values are "DEBUG" | "INFO" | "WARN" | "ERROR" | "NONE". At DEBUG it logs the state of every connection pool every 30
+# seconds. It never logs more than log_level allows, and only the value in the base config is used.
+# postgresql_hikari_log_level:
+
 # (OPTIONAL | Default: "LEGACY") string value. Migration mode for all_auth_recipe_users table deprecation.
 # Values: LEGACY, DUAL_WRITE_READ_OLD, DUAL_WRITE_READ_NEW, MIGRATED
 # migration_mode:

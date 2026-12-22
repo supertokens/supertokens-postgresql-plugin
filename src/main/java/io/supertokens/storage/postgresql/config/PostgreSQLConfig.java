@@ -25,6 +25,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import io.supertokens.pluginInterface.ConfigFieldInfo;
+import io.supertokens.pluginInterface.LOG_LEVEL;
 import io.supertokens.pluginInterface.MigrationMode;
 import io.supertokens.pluginInterface.exceptions.InvalidConfigException;
 import io.supertokens.storage.postgresql.CacheInvalidationNotifications;
@@ -240,6 +241,19 @@ public class PostgreSQLConfig {
     @DashboardInfo(description = "Maximum duration in milliseconds of a full user count; it stops between statements " +
             "once exceeded and fails. 0 means no limit.", defaultValue = "0", isOptional = true, isEditable = true)
     private long postgresql_users_count_max_duration = 0;
+
+    @EnvName("POSTGRESQL_HIKARI_LOG_LEVEL")
+    @JsonProperty
+    // Not a property of a user pool or a connection pool: Hikari's logger is shared by the whole process, so only the
+    // base config's value is used (see HikariLoggingAppender.applyLogLevels).
+    @IgnoreForAnnotationCheck
+    @DashboardInfo(
+            description = "Logging level for HikariCP, the connection pool. Values are \"DEBUG\" | \"INFO\" | " +
+                    "\"WARN\" | \"ERROR\" | \"NONE\". At DEBUG it logs the state of every connection pool " +
+                    "every 30 seconds. It never logs more than log_level allows, and only the value in the " +
+                    "base config is used.",
+            defaultValue = "\"INFO\"", isOptional = true)
+    private String postgresql_hikari_log_level = "INFO";
 
     @EnvName("SUPERTOKENS_MIGRATION_MODE")
     @JsonProperty
@@ -503,6 +517,10 @@ public class PostgreSQLConfig {
         return postgresql_users_count_max_duration;
     }
 
+    public LOG_LEVEL getHikariLogLevel() {
+        return LOG_LEVEL.valueOf(postgresql_hikari_log_level);
+    }
+
     public long getIdleConnectionTimeout() {
         return postgresql_idle_connection_timeout;
     }
@@ -726,6 +744,15 @@ public class PostgreSQLConfig {
                 throw new InvalidConfigException("'postgresql_users_count_max_duration' must be >= 0");
             }
 
+            if (postgresql_hikari_log_level != null) {
+                try {
+                    LOG_LEVEL.valueOf(postgresql_hikari_log_level.trim().toUpperCase());
+                } catch (IllegalArgumentException e) {
+                    throw new InvalidConfigException("Invalid postgresql_hikari_log_level value: '"
+                            + postgresql_hikari_log_level + "'. Must be one of: DEBUG, INFO, WARN, ERROR, NONE");
+                }
+            }
+
             if (migration_mode != null) {
                 try {
                     MigrationMode.valueOf(migration_mode.toUpperCase());
@@ -741,6 +768,9 @@ public class PostgreSQLConfig {
         // it to a canonical non-null value so that a tenant that omits it and one that sets it
         // explicitly to LEGACY resolve to the same pool: getConnectionPoolId skips null fields and
         // compares raw strings, so "absent" and "LEGACY" must map to the same string here.
+        postgresql_hikari_log_level = postgresql_hikari_log_level == null ? LOG_LEVEL.INFO.name()
+                : postgresql_hikari_log_level.trim().toUpperCase();
+
         if (migration_mode == null) {
             migration_mode = MigrationMode.LEGACY.name();
         } else {

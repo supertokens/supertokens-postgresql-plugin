@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [10.4.1]
+
+- New config `postgresql_hikari_log_level` (default `INFO`) sets the log level of HikariCP, the connection pool, apart
+  from `log_level`. At `DEBUG`, Hikari logs three pool stats lines per connection pool every 30 seconds, which used to
+  follow `log_level`. Hikari never logs more than `log_level` allows, and only the base config's value is used.
+
 ## [10.4.0]
 
 - Core instances that share a database tell each other to reload cached settings over PostgreSQL LISTEN/NOTIFY
