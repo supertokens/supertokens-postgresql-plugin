@@ -33,11 +33,13 @@ import javax.annotation.Nullable;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.execute;
 import static io.supertokens.storage.postgresql.QueryExecutorTemplate.update;
@@ -162,10 +164,34 @@ public class SessionQueries {
         });
     }
 
+    /** One monotonic deadline for a standby session read, started before taking a pooled connection. */
+    public static final class ReadDeadline {
+        private final long deadlineNanos;
+
+        public ReadDeadline(int timeoutMillis) {
+            this.deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        }
+
+        public int remainingMillis() throws SQLTimeoutException {
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMillis <= 0) {
+                // A JDBC network timeout of zero would disable the timeout, not fail immediately.
+                throw new SQLTimeoutException("PostgreSQL read-only session read timed out");
+            }
+            return (int) remainingMillis;
+        }
+
+        public void beforeRoundTrip(Connection con) throws SQLException {
+            // pgjdbc sets SO_TIMEOUT synchronously; this covers a server or network that sends no response.
+            // Use the Hikari proxy so a successful borrow resets this timeout when returned to the pool.
+            con.setNetworkTimeout(Runnable::run, remainingMillis());
+        }
+    }
+
     public static SessionInfo getSessionInfo_Transaction(Start start, Connection con, TenantIdentifier tenantIdentifier,
                                                          String sessionHandle)
             throws SQLException, StorageQueryException {
-        return getSessionInfo(start, con, tenantIdentifier, sessionHandle, userIdTableOf(start), true);
+        return getSessionInfo(start, con, tenantIdentifier, sessionHandle, userIdTableOf(start), true, null);
     }
 
     /**
@@ -174,9 +200,9 @@ public class SessionQueries {
      * the caller's transaction, so it is one snapshot.
      */
     public static SessionInfo getSessionInfo_WithoutLock(Start start, Connection con, TenantIdentifier tenantIdentifier,
-                                                         String sessionHandle)
+                                                         String sessionHandle, @Nullable ReadDeadline deadline)
             throws SQLException, StorageQueryException {
-        return getSessionInfo(start, con, tenantIdentifier, sessionHandle, userIdTableOf(start), false);
+        return getSessionInfo(start, con, tenantIdentifier, sessionHandle, userIdTableOf(start), false, deadline);
     }
 
     private static String userIdTableOf(Start start) throws SQLException, StorageQueryException {
@@ -189,7 +215,8 @@ public class SessionQueries {
     // lockRow: with "FOR UPDATE", for a refresh that may update the session after reading it. A transaction that
     // refuses writes refuses the lock as well, so a caller that only reads asks for the row without it.
     private static SessionInfo getSessionInfo(Start start, Connection con, TenantIdentifier tenantIdentifier,
-                                              String sessionHandle, String userIdTable, boolean lockRow)
+                                              String sessionHandle, String userIdTable, boolean lockRow,
+                                              @Nullable ReadDeadline deadline)
             throws SQLException, StorageQueryException {
         String QUERY =
                 "SELECT session_handle, user_id, refresh_token_hash_2, session_data, " +
@@ -197,6 +224,9 @@ public class SessionQueries {
                         "prev_refresh_token_hash_2, refresh_token_rotated_at FROM " +
                         getConfig(start).getSessionInfoTable()
                         + " WHERE app_id = ? AND tenant_id = ? AND session_handle = ?" + (lockRow ? " FOR UPDATE" : "");
+        if (deadline != null) {
+            deadline.beforeRoundTrip(con);
+        }
         SessionInfo sessionInfo = execute(con, QUERY, pst -> {
             pst.setString(1, tenantIdentifier.getAppId());
             pst.setString(2, tenantIdentifier.getTenantId());
@@ -217,6 +247,9 @@ public class SessionQueries {
         if (userIdMappingReads != Start.UserIdMappingReads.ALL) {
             // disable_user_id_mapping: the session's user id is a SuperTokens user id, so only its primary user id
             // is resolved, without reading userid_mapping.
+            if (deadline != null) {
+                deadline.beforeRoundTrip(con);
+            }
             String primaryUserId = execute(con, "SELECT primary_or_recipe_user_id FROM " + userIdTable +
                     " WHERE app_id = ? AND user_id = ? LIMIT 1", pst -> {
                 pst.setString(1, tenantIdentifier.getAppId());
@@ -273,6 +306,9 @@ public class SessionQueries {
                 "ORDER BY o ASC " +
                 "LIMIT 1";
 
+        if (deadline != null) {
+            deadline.beforeRoundTrip(con);
+        }
         String finalUserId = execute(con, QUERY, pst -> {
             pst.setString(1, tenantIdentifier.getAppId());
             pst.setString(2, tenantIdentifier.getAppId());

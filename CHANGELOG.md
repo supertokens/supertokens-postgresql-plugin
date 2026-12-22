@@ -19,9 +19,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unchanged.
 - A storage initialised with `READ_ONLY` opens no connection for the cache invalidation notifications: the database
   of such a core is a replica's as a rule, which passes none on, and a PostgreSQL replica does not allow `LISTEN`.
-- On the connections of such a storage, a statement that gets no answer from the database for 10 seconds fails
-  (60 seconds on any other). A core in read-only mode answers a request it cannot read the database for with 503
-  and `Retry-After`, so a replica that hangs must not hold each request for a minute.
+- In read-only mode, pool acquisition and idle connection validation each use a 250 ms timeout. A standby session
+  read has a shared `postgresql_read_only_session_timeout_ms` budget (800 ms by default, 500–60000 ms) starting before
+  pool acquisition. Each SQL round trip uses the remaining budget as its socket read timeout, so a stalled
+  replica fails the read promptly and Core can return 503 with `Retry-After`. Other standby operations default to
+  a 1-second socket read timeout. Read-write pool and query timeouts are unchanged.
 
 ## [10.4.0]
 

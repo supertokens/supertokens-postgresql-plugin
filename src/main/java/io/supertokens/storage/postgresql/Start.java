@@ -842,28 +842,69 @@ public class Start
     @Override
     public SessionInfo getSessionInfo(TenantIdentifier tenantIdentifier, String sessionHandle)
             throws StorageQueryException {
-        // Not startTransaction: that one is for logic that may write. This is one transaction that only reads, in
-        // one snapshot (REPEATABLE READ) and with nothing it could write, which a read-only replica allows as well.
+        if (initMode == StorageInitMode.READ_ONLY) {
+            return getSessionInfoOnStandby(tenantIdentifier, sessionHandle);
+        }
         Connection con = null;
         try {
             con = ConnectionPool.getConnection(this);
-            con.setAutoCommit(false);
-            String guardKey = ConnectionPool.enterTransaction(this);
-            try {
-                try (Statement statement = con.createStatement()) {
-                    statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
-                }
-                SessionInfo sessionInfo = SessionQueries.getSessionInfo_WithoutLock(this, con, tenantIdentifier,
-                        sessionHandle);
-                con.commit();
-                return sessionInfo;
-            } finally {
-                ConnectionPool.exitTransaction(guardKey);
-            }
+            return readSessionInSnapshot(con, tenantIdentifier, sessionHandle, null);
         } catch (SQLException e) {
             throw new StorageQueryException(e);
         } finally {
             closeAfterReading(con);
+        }
+    }
+
+    private SessionInfo getSessionInfoOnStandby(TenantIdentifier tenantIdentifier, String sessionHandle)
+            throws StorageQueryException {
+        SessionQueries.ReadDeadline deadline = new SessionQueries.ReadDeadline(
+                Config.getConfig(this).getReadOnlySessionTimeoutMs());
+        try (Connection con = ConnectionPool.getConnectionForReadOnlySession(this)) {
+            try {
+                return readSessionInSnapshot(con, tenantIdentifier, sessionHandle, deadline);
+            } catch (SQLException | StorageQueryException | RuntimeException | Error failure) {
+                // Do not spend another round trip rolling back after a stall or deadline expiry. pgjdbc's
+                // abort closes the socket without waiting for the server; the Hikari proxy is closed below.
+                try {
+                    if (!con.isClosed()) {
+                        con.abort(Runnable::run);
+                    }
+                } catch (SQLException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+                throw failure;
+            }
+        } catch (SQLException e) {
+            throw new StorageQueryException(e);
+        }
+    }
+
+    private SessionInfo readSessionInSnapshot(Connection con, TenantIdentifier tenantIdentifier, String sessionHandle,
+                                              @Nullable SessionQueries.ReadDeadline deadline)
+            throws SQLException, StorageQueryException {
+        // Unlike startTransaction, this is one snapshot that cannot write or lock session rows.
+        con.setAutoCommit(false);
+        String guardKey = ConnectionPool.enterTransaction(this);
+        try {
+            try (Statement statement = con.createStatement()) {
+                if (deadline != null) {
+                    deadline.beforeRoundTrip(con);
+                }
+                statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+            }
+            SessionInfo sessionInfo = SessionQueries.getSessionInfo_WithoutLock(this, con, tenantIdentifier,
+                    sessionHandle, deadline);
+            if (deadline != null) {
+                deadline.beforeRoundTrip(con);
+            }
+            con.commit();
+            if (deadline != null) {
+                deadline.remainingMillis();
+            }
+            return sessionInfo;
+        } finally {
+            ConnectionPool.exitTransaction(guardKey);
         }
     }
 
