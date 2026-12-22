@@ -244,10 +244,13 @@ public class Start
     public void loadConfig(JsonObject configJson, Set<LOG_LEVEL> logLevels, TenantIdentifier tenantIdentifier)
             throws InvalidConfigException {
         Config.loadConfig(this, configJson, logLevels, tenantIdentifier);
-        if (tenantIdentifier.equals(TenantIdentifier.BASE_TENANT)) {
+        // Hikari's logger belongs to the whole process, so only storages the core actually uses may change it: their
+        // level is applied in initFileLogging and setLogLevels. The core also builds storages only to check a config
+        // and then throws them away. Those get no log levels, and their config (possibly one the core then refuses)
+        // must not be recorded.
+        if (tenantIdentifier.equals(TenantIdentifier.BASE_TENANT) && logLevels != null && !logLevels.isEmpty()) {
             HikariLoggingAppender.setConfiguredLevel(Config.getConfig(this).getHikariLogLevel());
         }
-        HikariLoggingAppender.applyLogLevels(logLevels);
     }
 
     @Override
@@ -267,6 +270,7 @@ public class Start
 
     @Override
     public void initFileLogging(String infoLogPath, String errorLogPath, OtelProvider otelProvider) {
+        HikariLoggingAppender.applyLogLevels(Config.getLogLevels(this));
         if (Logging.isAlreadyInitialised(this)) {
             return;
         }

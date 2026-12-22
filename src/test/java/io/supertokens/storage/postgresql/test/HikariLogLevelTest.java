@@ -17,9 +17,17 @@
 package io.supertokens.storage.postgresql.test;
 
 import ch.qos.logback.classic.Logger;
+import com.google.gson.JsonObject;
 import io.supertokens.ProcessState;
+import io.supertokens.featureflag.EE_FEATURES;
+import io.supertokens.featureflag.FeatureFlagTestContent;
+import io.supertokens.multitenancy.Multitenancy;
 import io.supertokens.pluginInterface.LOG_LEVEL;
+import io.supertokens.pluginInterface.multitenancy.EmailPasswordConfig;
+import io.supertokens.pluginInterface.multitenancy.PasswordlessConfig;
+import io.supertokens.pluginInterface.multitenancy.TenantConfig;
 import io.supertokens.pluginInterface.multitenancy.TenantIdentifier;
+import io.supertokens.pluginInterface.multitenancy.ThirdPartyConfig;
 import io.supertokens.pluginInterface.opentelemetry.OtelProvider;
 import io.supertokens.storage.postgresql.HikariLoggingAppender;
 import io.supertokens.storage.postgresql.Start;
@@ -99,6 +107,37 @@ public class HikariLogLevelTest {
             assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STARTED));
             assertEquals(List.of(), whatHikariSendsToOtel());
             assertTrue(hikariLogger().isWarnEnabled());
+        } finally {
+            process.kill();
+            assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
+        }
+    }
+
+    // To check a tenant config, the core builds a storage that it then throws away, with an empty set of log levels.
+    // That storage must not change Hikari's logger, which belongs to the whole process: updating a tenant without
+    // changing its core config reloads no storage, so nothing would set the level back.
+    @Test
+    public void checkingATenantConfigDoesNotChangeHikarisLevel() throws Exception {
+        Utils.setValueInConfig("log_level", "DEBUG");
+        TestingProcessManager.TestingProcess process = TestingProcessManager.start(new String[]{"../"}, false);
+        FeatureFlagTestContent.getInstance(process.getProcess())
+                .setKeyValue(FeatureFlagTestContent.ENABLED_FEATURES, new EE_FEATURES[]{EE_FEATURES.MULTI_TENANCY});
+        process.startProcess();
+        try {
+            assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STARTED));
+
+            JsonObject coreConfig = new JsonObject();
+            StorageLayer.getBaseStorage(process.getProcess()).modifyConfigToAddANewUserPoolForTesting(coreConfig, 1);
+            TenantConfig tenant = new TenantConfig(new TenantIdentifier(null, null, "t1"),
+                    new EmailPasswordConfig(true), new ThirdPartyConfig(true, null), new PasswordlessConfig(true),
+                    null, null, coreConfig);
+            Multitenancy.addNewOrUpdateAppOrTenant(process.getProcess(), tenant, false);
+            assertEquals(List.of("INFO info"), whatHikariSendsToOtel());
+
+            // the same config again: it is checked, but no storage is reloaded
+            Multitenancy.addNewOrUpdateAppOrTenant(process.getProcess(), tenant, false);
+            assertEquals(ch.qos.logback.classic.Level.INFO, hikariLogger().getLevel());
+            assertEquals(List.of("INFO info"), whatHikariSendsToOtel());
         } finally {
             process.kill();
             assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
