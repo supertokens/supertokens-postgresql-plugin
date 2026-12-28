@@ -4,6 +4,10 @@ postgresql_config_version: 0
 # Please see https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing
 # postgresql_connection_pool_size:
 
+# (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: 800) integer value. Sets the PostgreSQL session read budget in
+# read-only mode, including pool acquisition and SQL, in milliseconds (500 to 60000). Ignored in read-write mode.
+# postgresql_read_only_session_timeout_ms:
+
 # (DIFFERENT_ACROSS_TENANTS | OPTIONAL | Default: null) string value. Specify the PostgreSQL connection URI in the
 # following format: postgresql://[user[:[password]]@]host[:port][/dbname][?attr1=val1&attr2=val2...
 # Values provided via other configs will override values provided by this config.

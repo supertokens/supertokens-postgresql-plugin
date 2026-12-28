@@ -19,6 +19,7 @@ package io.supertokens.storage.postgresql;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.supertokens.pluginInterface.StorageInitMode;
 import io.supertokens.pluginInterface.exceptions.DbInitException;
 import io.supertokens.pluginInterface.exceptions.StorageQueryException;
 import io.supertokens.storage.postgresql.config.Config;
@@ -27,6 +28,7 @@ import io.supertokens.storage.postgresql.output.Logging;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.text.DecimalFormat;
 import java.text.NumberFormat;
 import java.util.HashMap;
@@ -38,6 +40,12 @@ import java.util.concurrent.locks.ReentrantLock;
 public class ConnectionPool extends ResourceDistributor.SingletonResource {
 
     private static final String RESOURCE_KEY = "io.supertokens.storage.postgresql.ConnectionPool";
+
+    private static final int SOCKET_TIMEOUT_SECONDS = 60;
+    private static final int READ_ONLY_SOCKET_TIMEOUT_SECONDS = 1;
+    // Hikari's minimum for both queueing and validating a connection. Validation of an idle connection
+    // can run on the borrower after it has waited in the queue, so also cap that network wait.
+    private static final int READ_ONLY_POOL_TIMEOUT_MS = 250;
     // volatile: getConnection() checks it for null outside initLock (a racy read before this change too)
     private volatile HikariDataSource hikariDataSource;
     private final Start start;
@@ -72,7 +80,8 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         }
 
         PostgreSQLConfig userConfig = Config.getConfig(start);
-        HikariConfig config = newHikariConfig(userConfig, start.getUserPoolId() + "~" + start.getConnectionPoolId());
+        HikariConfig config = newHikariConfig(userConfig, start.getUserPoolId() + "~" + start.getConnectionPoolId(),
+                start.getInitMode() == StorageInitMode.READ_ONLY);
         config.setMaximumPoolSize(userConfig.getConnectionPoolSize());
         if (userConfig.getMinimumIdleConnections() != null) {
             config.setMinimumIdle(userConfig.getMinimumIdleConnections());
@@ -103,8 +112,10 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
      * {@code userConfig}: JDBC URL, credentials, driver properties, connection-init SQL and timeouts. Pool
      * sizing is deliberately left to the caller — the live pool sizes itself from the user config, while the
      * bulk import pool ({@link BulkImportConnectionPool}) is sized by the import parallelism.
+     *
+     * @param readOnly whether the connections refuse writes: see {@link StorageInitMode#READ_ONLY}
      */
-    static HikariConfig newHikariConfig(PostgreSQLConfig userConfig, String poolName) {
+    static HikariConfig newHikariConfig(PostgreSQLConfig userConfig, String poolName, boolean readOnly) {
         HikariConfig config = new HikariConfig();
         config.setDriverClassName("org.postgresql.Driver");
 
@@ -136,14 +147,25 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         if (userConfig.getPassword() != null && !userConfig.getPassword().equals("")) {
             config.setPassword(userConfig.getPassword());
         }
-        config.setConnectionTimeout(5000);
+        config.setConnectionTimeout(readOnly ? READ_ONLY_POOL_TIMEOUT_MS : 5000);
+        if (readOnly) {
+            config.setValidationTimeout(READ_ONLY_POOL_TIMEOUT_MS);
+        }
         config.addDataSourceProperty("cachePrepStmts", "true");
         config.addDataSourceProperty("prepStmtCacheSize", "250");
         config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
         config.addDataSourceProperty("tcpKeepAlive", "true");
-        config.addDataSourceProperty("socketTimeout", "60");
-        config.setConnectionInitSql(
-                "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        // pgjdbc takes socketTimeout in whole seconds. A standby session read sets a tighter millisecond
+        // network timeout after borrowing the connection, based on its remaining budget (see Start.getSessionInfo).
+        config.addDataSourceProperty("socketTimeout",
+                String.valueOf(readOnly ? READ_ONLY_SOCKET_TIMEOUT_SECONDS : SOCKET_TIMEOUT_SECONDS));
+        // One statement, because Hikari runs it as it hands out each new connection. READ ONLY sets the session's
+        // default to read-only transactions, so every statement on the connection that writes fails at the
+        // database. The core that asks for this (see Storage.initStorage with READ_ONLY) does not write, and this
+        // makes sure of it also on a database that would accept the write. Only a statement that asks for a
+        // read-write transaction itself gets through, and the core sends none.
+        config.setConnectionInitSql("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED"
+                + (readOnly ? ", READ ONLY" : ""));
         // TODO: set maxLifetimeValue to lesser than 10 mins so that the following error doesnt happen:
         // io.supertokens.storage.postgresql.HikariLoggingAppender.doAppend(HikariLoggingAppender.java:117) |
         // SuperTokens
@@ -382,18 +404,37 @@ public class ConnectionPool extends ResourceDistributor.SingletonResource {
         return "unknown";
     }
 
-    public static Connection getConnection(Start start) throws SQLException, StorageQueryException {
+    private static void assertSchemaMatches(Start start) throws SQLException {
         if (start.schemaMismatchMessage != null) {
             // Start.verifySchema() ran in strict mode (schema_check_strict_mode) and found missing
             // tables/columns: fail every query on this storage consistently with the operator-facing message
             // until a later verification succeeds.
             throw new SQLException(start.schemaMismatchMessage);
         }
+    }
+
+    public static Connection getConnection(Start start) throws SQLException, StorageQueryException {
+        assertSchemaMatches(start);
         if (start instanceof BulkImportProxyStorage) {
             return ((BulkImportProxyStorage) start).getTransactionConnection();
         }
         assertNoNestedPoolAcquisition(start);
         return getNewConnection(start);
+    }
+
+    static Connection getConnectionForReadOnlySession(Start start) throws SQLException {
+        assertSchemaMatches(start);
+        assertNoNestedPoolAcquisition(start);
+        if (!start.enabled) {
+            throw new SQLException("Storage layer disabled");
+        }
+        ConnectionPool pool = getInstance(start);
+        HikariDataSource dataSource = pool == null ? null : pool.hikariDataSource;
+        // Startup initialises the pool. Do not run (or wait for) pool initialisation in a refresh request.
+        if (dataSource == null) {
+            throw new SQLTransientConnectionException("Read-only PostgreSQL connection pool is not available");
+        }
+        return dataSource.getConnection();
     }
 
     /** Bypasses the strict-mode schema-mismatch gate above so that a failed storage can be re-verified. */

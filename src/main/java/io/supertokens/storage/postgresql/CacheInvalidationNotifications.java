@@ -16,6 +16,7 @@
 
 package io.supertokens.storage.postgresql;
 
+import io.supertokens.pluginInterface.StorageInitMode;
 import io.supertokens.pluginInterface.cacheInvalidation.CacheInvalidationListener;
 import io.supertokens.pluginInterface.cacheInvalidation.CacheInvalidationSubscription;
 import io.supertokens.storage.postgresql.config.Config;
@@ -222,6 +223,12 @@ public final class CacheInvalidationNotifications {
             String channel = channelName(Config.getConfig(start));
             long backoffMs = MIN_BACKOFF_MS;
             while (!closed) {
+                if (start.getInitMode() == StorageInitMode.READ_ONLY) {
+                    // There is nothing to listen for: the database of a core in read-only mode is a replica's as a
+                    // rule, and that passes no notifications on. A PostgreSQL replica does not even allow LISTEN,
+                    // so this connection would be refused and reopened for as long as the core runs.
+                    return;
+                }
                 try (Connection con = openListenConnection(start)) {
                     current = con;
                     if (closed) {

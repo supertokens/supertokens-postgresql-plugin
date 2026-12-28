@@ -55,6 +55,14 @@ public class PostgreSQLConfig {
             defaultValue = "10", isOptional = true, isEditable = true)
     private int postgresql_connection_pool_size = 10;
 
+    @EnvName("POSTGRESQL_READ_ONLY_SESSION_TIMEOUT_MS")
+    @JsonProperty
+    @ConnectionPoolProperty
+    @DashboardInfo(description = "Sets the PostgreSQL session read budget in read-only mode, including pool " +
+            "acquisition and SQL, in milliseconds (500 to 60000). Ignored in read-write mode.",
+            defaultValue = "800", isOptional = true, isEditable = true)
+    private int postgresql_read_only_session_timeout_ms = 800;
+
     @EnvName("POSTGRESQL_HOST")
     @JsonProperty
     @UserPoolProperty
@@ -340,6 +348,10 @@ public class PostgreSQLConfig {
 
     public int getConnectionPoolSize() {
         return postgresql_connection_pool_size;
+    }
+
+    public int getReadOnlySessionTimeoutMs() {
+        return postgresql_read_only_session_timeout_ms;
     }
 
     public String getConnectionScheme() {
@@ -699,6 +711,11 @@ public class PostgreSQLConfig {
             if (postgresql_connection_pool_size <= 0) {
                 throw new InvalidConfigException(
                         "'postgresql_connection_pool_size' in the config.yaml file must be > 0");
+            }
+
+            if (getReadOnlySessionTimeoutMs() < 500 || getReadOnlySessionTimeoutMs() > 60_000) {
+                throw new InvalidConfigException(
+                        "'postgresql_read_only_session_timeout_ms' must be between 500 and 60000");
             }
 
             if (postgresql_minimum_idle_connections != null) {

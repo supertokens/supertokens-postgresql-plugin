@@ -7,6 +7,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [10.5.0]
+
+- `initStorage` supports `StorageInitMode.READ_ONLY`: the storage creates its connection pool and nothing else. It
+  runs neither the schema statements nor the tenant registration, so a core in read-only mode can start on a database
+  that refuses writes, such as a read-only replica. The connections of the pool refuse writes themselves, so that a
+  core in read-only mode cannot write also when it is pointed at a database that accepts them. `READ_WRITE` and the
+  two-argument `initStorage` are unchanged. Needs a plugin interface that has `StorageInitMode`.
+- Adds `SessionSQLStorage.getSessionInfo`: what `getSessionInfo_Transaction` returns, read in one transaction that
+  only reads and does not lock the session row, for a core in read-only mode. `getSessionInfo_Transaction` is
+  unchanged.
+- A storage initialised with `READ_ONLY` opens no connection for the cache invalidation notifications: the database
+  of such a core is a replica's as a rule, which passes none on, and a PostgreSQL replica does not allow `LISTEN`.
+- In read-only mode, pool acquisition and idle connection validation each use a 250 ms timeout. A standby session
+  read has a shared `postgresql_read_only_session_timeout_ms` budget (800 ms by default, 500–60000 ms) starting before
+  pool acquisition. Each SQL round trip uses the remaining budget as its socket read timeout, so a stalled
+  replica fails the read promptly and Core can return 503 with `Retry-After`. Other standby operations default to
+  a 1-second socket read timeout. Read-write pool and query timeouts are unchanged.
+
 ## [10.4.0]
 
 - Core instances that share a database tell each other to reload cached settings over PostgreSQL LISTEN/NOTIFY

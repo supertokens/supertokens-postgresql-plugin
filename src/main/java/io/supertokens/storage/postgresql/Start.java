@@ -181,6 +181,11 @@ public class Start
 
     private boolean isBaseTenant = false;
 
+    // How the core that owns this storage uses it, as given to the latest initStorage that did not return early.
+    // ConnectionPool reads it for every pool it opens, so that a pool which is created after this storage was
+    // closed is opened the same way. volatile: that can be on another thread than the one that initialised it.
+    private volatile StorageInitMode initMode = StorageInitMode.READ_WRITE;
+
     // Startup schema verification state (see verifySchema). A successful check is cached for the lifetime of
     // this instance. In strict mode (schema_check_strict_mode) a failed check sets schemaMismatchMessage and
     // every ConnectionPool.getConnection(this) throws with it until a later verification succeeds - the core
@@ -196,6 +201,10 @@ public class Start
 
     public String getProcessId() {
         return this.processId;
+    }
+
+    StorageInitMode getInitMode() {
+        return initMode;
     }
 
     @Override
@@ -315,15 +324,33 @@ public class Start
 
     @Override
     public void initStorage(boolean shouldWait, List<TenantIdentifier> tenantIdentifiers) throws DbInitException {
+        initStorage(shouldWait, tenantIdentifiers, StorageInitMode.READ_WRITE);
+    }
+
+    @Override
+    public void initStorage(boolean shouldWait, List<TenantIdentifier> tenantIdentifiers,
+                            StorageInitMode initMode) throws DbInitException {
         if (ConnectionPool.isAlreadyInitialised(this)) {
             return;
         }
+        this.initMode = initMode;
         this.isBaseTenant = shouldWait;
         if (isBaseTenant) {
             // We are doing this so that the tests don't hang on to the first main thread
             mainThread = Thread.currentThread();
         }
         try {
+            if (initMode == StorageInitMode.READ_ONLY) {
+                // The core that owns this storage never writes. The schema and the tenants already exist (for
+                // example this database is a replica of one that read-write cores maintain), and on a read-only
+                // database every statement of the read-write initialisation below fails. So only the pool is
+                // created. Its connections refuse writes (see ConnectionPool.newHikariConfig), so that a write
+                // that gets this far by mistake fails at the database, also on one that accepts writes.
+                Logging.info(this, "Initialising the storage in read-only mode: schema creation and tenant " +
+                        "registration are skipped.", true);
+                ConnectionPool.initPool(this, shouldWait, (con) -> {});
+                return;
+            }
             ConnectionPool.initPool(this, shouldWait, (con) -> {
                 try {
                     GeneralQueries.createTablesIfNotExists(this, con);
@@ -809,6 +836,100 @@ public class Start
             return SessionQueries.getSessionInfo_Transaction(this, sqlCon, tenantIdentifier, sessionHandle);
         } catch (SQLException e) {
             throw new StorageQueryException(e);
+        }
+    }
+
+    @Override
+    public SessionInfo getSessionInfo(TenantIdentifier tenantIdentifier, String sessionHandle)
+            throws StorageQueryException {
+        if (initMode == StorageInitMode.READ_ONLY) {
+            return getSessionInfoOnStandby(tenantIdentifier, sessionHandle);
+        }
+        Connection con = null;
+        try {
+            con = ConnectionPool.getConnection(this);
+            return readSessionInSnapshot(con, tenantIdentifier, sessionHandle, null);
+        } catch (SQLException e) {
+            throw new StorageQueryException(e);
+        } finally {
+            closeAfterReading(con);
+        }
+    }
+
+    private SessionInfo getSessionInfoOnStandby(TenantIdentifier tenantIdentifier, String sessionHandle)
+            throws StorageQueryException {
+        SessionQueries.ReadDeadline deadline = new SessionQueries.ReadDeadline(
+                Config.getConfig(this).getReadOnlySessionTimeoutMs());
+        try (Connection con = ConnectionPool.getConnectionForReadOnlySession(this)) {
+            try {
+                return readSessionInSnapshot(con, tenantIdentifier, sessionHandle, deadline);
+            } catch (SQLException | StorageQueryException | RuntimeException | Error failure) {
+                // Do not spend another round trip rolling back after a stall or deadline expiry. pgjdbc's
+                // abort closes the socket without waiting for the server; the Hikari proxy is closed below.
+                try {
+                    if (!con.isClosed()) {
+                        con.abort(Runnable::run);
+                    }
+                } catch (SQLException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+                throw failure;
+            }
+        } catch (SQLException e) {
+            throw new StorageQueryException(e);
+        }
+    }
+
+    private SessionInfo readSessionInSnapshot(Connection con, TenantIdentifier tenantIdentifier, String sessionHandle,
+                                              @Nullable SessionQueries.ReadDeadline deadline)
+            throws SQLException, StorageQueryException {
+        // Unlike startTransaction, this is one snapshot that cannot write or lock session rows.
+        con.setAutoCommit(false);
+        String guardKey = ConnectionPool.enterTransaction(this);
+        try {
+            try (Statement statement = con.createStatement()) {
+                if (deadline != null) {
+                    deadline.beforeRoundTrip(con);
+                }
+                statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+            }
+            SessionInfo sessionInfo = SessionQueries.getSessionInfo_WithoutLock(this, con, tenantIdentifier,
+                    sessionHandle, deadline);
+            if (deadline != null) {
+                deadline.beforeRoundTrip(con);
+            }
+            con.commit();
+            if (deadline != null) {
+                deadline.remainingMillis();
+            }
+            return sessionInfo;
+        } finally {
+            ConnectionPool.exitTransaction(guardKey);
+        }
+    }
+
+    // Gives the connection back the way the pool expects it, whatever became of the read.
+    private static void closeAfterReading(@Nullable Connection con) {
+        if (con == null) {
+            return;
+        }
+        try {
+            con.rollback();
+        } catch (SQLException ignored) {
+            // nothing is left open that a rollback would end; the connection is closed below either way
+        }
+        try {
+            con.setAutoCommit(true);
+        } catch (SQLException ignored) {
+            // closed below either way
+        } finally {
+            // Must run even if the reset above throws: a connection that is never closed is never returned to
+            // the pool, permanently shrinking it.
+            try {
+                con.close();
+            } catch (SQLException ignored) {
+                // nothing more can be done for this connection
+            }
         }
     }
 

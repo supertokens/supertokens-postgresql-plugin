@@ -19,6 +19,8 @@ package io.supertokens.storage.postgresql.test.multitenancy;
 import com.google.gson.JsonObject;
 import io.supertokens.Main;
 import io.supertokens.ProcessState;
+import io.supertokens.cacheInvalidation.CacheInvalidation;
+import io.supertokens.cronjobs.Cronjobs;
 import io.supertokens.featureflag.EE_FEATURES;
 import io.supertokens.featureflag.FeatureFlagTestContent;
 import io.supertokens.featureflag.exceptions.FeatureNotEnabledException;
@@ -63,6 +65,11 @@ public class TestForNoCrashDuringStartup {
 
     @After
     public void afterEach() throws InterruptedException {
+        // A recovered tenant can already serve requests while the background reload is still creating its
+        // signing keys. kill() drops the tables before stopping the core. Drain both reload paths first so
+        // an INSERT into key_value cannot deadlock with DROP TABLE on its parent tables.
+        Cronjobs.shutdownAndAwaitTermination(process.getProcess());
+        CacheInvalidation.shutdown(process.getProcess());
         process.kill();
         assertNotNull(process.checkOrWaitForEvent(ProcessState.PROCESS_STATE.STOPPED));
     }
